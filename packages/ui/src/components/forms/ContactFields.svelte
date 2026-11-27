@@ -16,9 +16,12 @@
     // @ts-ignore
     import EntityManager_ from "../EntityManager.svelte";
     const EntityManager = EntityManager_ as any;
+    // @ts-ignore
+    import TagManager from "../TagManager.svelte";
     import { Tag as TagIcon } from "@lucide/svelte";
     import { handleDelete } from "../../hooks/handleDelete.svelte";
     import { translateIssue } from "../../utils.js";
+    import TagForm from "./TagForm.svelte";
 
     interface Props {
         // Bindable state
@@ -36,6 +39,7 @@
             gender?: string;
             notes: string;
             isPublic: boolean;
+            notifyOnChanges?: boolean;
         };
         emails: any[];
         phones: any[];
@@ -55,6 +59,7 @@
         createTagRemote?: any;
         deleteTagRemote?: any;
         updateTagRemote?: any;
+        readTagRemote?: any;
         createTagSchema?: any;
         updateTagSchema?: any;
         initialTags?: any[];
@@ -81,6 +86,7 @@
         createTagRemote,
         deleteTagRemote,
         updateTagRemote,
+        readTagRemote,
         createTagSchema,
         updateTagSchema,
         initialTags = [],
@@ -117,6 +123,11 @@
         isPublicDescription:
             labels?.isPublicDescription ??
             "Public contacts are visible to all users.",
+        notifyOnChangesLabel:
+            labels?.notifyOnChangesLabel ?? "Consented to notifications",
+        notifyOnChangesDescription:
+            labels?.notifyOnChangesDescription ??
+            "Contact expressed consent to receive event updates.",
         tagsPlaceholder: labels?.tagsPlaceholder ?? "Add tags...",
         relations: labels?.relations ?? "Relations",
         contactSearchPlaceholder:
@@ -208,7 +219,7 @@
     function removeAddress(index: number) {
         addresses = addresses.filter((_, i) => i !== index);
     }
-    const contactFields = $derived(rf?.fields ? (prefix === "contact" ? rf.fields.contact : rf.fields.data?.fields?.contact) : undefined);
+    const contactFields = $derived(rf?.fields ? (prefix === "contact" ? rf.fields.contact : rf.fields.data?.contact) : undefined);
 </script>
 
 <div class="space-y-8">
@@ -225,14 +236,13 @@
                     >{i18n.displayName} <span class="text-red-500">*</span></label
                 >
                 <input
-                    {...contactFields?.fields?.displayName?.as("text")}
-                    name={`${prefix}.displayName`}
+                    {...contactFields?.displayName?.as("text")}
                     type="text"
                     bind:value={contactData.displayName}
                     required
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.displayName?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.displayName?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 />
-                {#each (contactFields?.fields?.displayName?.issues?.() ?? []) as issue}
+                {#each (contactFields?.displayName?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -243,13 +253,12 @@
                     >{i18n.givenName}</label
                 >
                 <input
-                    {...contactFields?.fields?.givenName?.as("text")}
-                    name={`${prefix}.givenName`}
+                    {...contactFields?.givenName?.as("text")}
                     type="text"
                     bind:value={contactData.givenName}
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.givenName?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.givenName?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 />
-                {#each (contactFields?.fields?.givenName?.issues?.() ?? []) as issue}
+                {#each (contactFields?.givenName?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -260,13 +269,12 @@
                     >{i18n.middleName}</label
                 >
                 <input
-                    {...contactFields?.fields?.middleName?.as("text")}
-                    name={`${prefix}.middleName`}
+                    {...contactFields?.middleName?.as("text")}
                     type="text"
                     bind:value={contactData.middleName}
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.middleName?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.middleName?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 />
-                {#each (contactFields?.fields?.middleName?.issues?.() ?? []) as issue}
+                {#each (contactFields?.middleName?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -277,13 +285,12 @@
                     >{i18n.familyName}</label
                 >
                 <input
-                    {...contactFields?.fields?.familyName?.as("text")}
-                    name={`${prefix}.familyName`}
+                    {...contactFields?.familyName?.as("text")}
                     type="text"
                     bind:value={contactData.familyName}
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.familyName?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.familyName?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 />
-                {#each (contactFields?.fields?.familyName?.issues?.() ?? []) as issue}
+                {#each (contactFields?.familyName?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -294,14 +301,13 @@
                     >{i18n.honorificPrefix}</label
                 >
                 <input
-                    {...contactFields?.fields?.honorificPrefix?.as("text")}
-                    name={`${prefix}.honorificPrefix`}
+                    {...contactFields?.honorificPrefix?.as("text")}
                     type="text"
                     bind:value={contactData.honorificPrefix}
                     placeholder="e.g. Dr., Prof."
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.honorificPrefix?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.honorificPrefix?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 />
-                {#each (contactFields?.fields?.honorificPrefix?.issues?.() ?? []) as issue}
+                {#each (contactFields?.honorificPrefix?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -312,14 +318,13 @@
                     >{i18n.honorificSuffix}</label
                 >
                 <input
-                    {...contactFields?.fields?.honorificSuffix?.as("text")}
-                    name={`${prefix}.honorificSuffix`}
+                    {...contactFields?.honorificSuffix?.as("text")}
                     type="text"
                     bind:value={contactData.honorificSuffix}
                     placeholder="e.g. PhD, MD"
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.honorificSuffix?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.honorificSuffix?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 />
-                {#each (contactFields?.fields?.honorificSuffix?.issues?.() ?? []) as issue}
+                {#each (contactFields?.honorificSuffix?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -330,10 +335,9 @@
                     >{i18n.gender}</label
                 >
                 <select
-                    {...contactFields?.fields?.gender?.as("select")}
-                    name={`${prefix}.gender`}
+                    {...contactFields?.gender?.as("select")}
                     bind:value={contactData.gender}
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.gender?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.gender?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 >
                     <option value="">{m?.select_placeholder?.() ?? "Select..."}</option>
                     <option value="male">{m?.gender_male?.() ?? "Male"}</option>
@@ -342,7 +346,7 @@
                     <option value="prefer-not-to-say">{m?.gender_prefer_not_to_say?.() ?? "Prefer not to say"}</option>
                     <option value="other">{labels?.other ?? "Other"}</option>
                 </select>
-                {#each (contactFields?.fields?.gender?.issues?.() ?? []) as issue}
+                {#each (contactFields?.gender?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -353,13 +357,12 @@
                     >{i18n.birthday}</label
                 >
                 <input
-                    {...contactFields?.fields?.birthday?.as("date")}
-                    name={`${prefix}.birthday`}
+                    {...contactFields?.birthday?.as("date")}
                     type="date"
                     bind:value={contactData.birthday}
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.birthday?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.birthday?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 />
-                {#each (contactFields?.fields?.birthday?.issues?.() ?? []) as issue}
+                {#each (contactFields?.birthday?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -370,13 +373,12 @@
                     >{i18n.company}</label
                 >
                 <input
-                    {...contactFields?.fields?.company?.as("text")}
-                    name={`${prefix}.company`}
+                    {...contactFields?.company?.as("text")}
                     type="text"
                     bind:value={contactData.company}
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.company?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.company?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 />
-                {#each (contactFields?.fields?.company?.issues?.() ?? []) as issue}
+                {#each (contactFields?.company?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -387,13 +389,12 @@
                     >{i18n.department}</label
                 >
                 <input
-                    {...contactFields?.fields?.department?.as("text")}
-                    name={`${prefix}.department`}
+                    {...contactFields?.department?.as("text")}
                     type="text"
                     bind:value={contactData.department}
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.department?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.department?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 />
-                {#each (contactFields?.fields?.department?.issues?.() ?? []) as issue}
+                {#each (contactFields?.department?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -403,13 +404,12 @@
                     class="block text-sm font-medium text-gray-700">{i18n.role}</label
                 >
                 <input
-                    {...contactFields?.fields?.role?.as("text")}
-                    name={`${prefix}.role`}
+                    {...contactFields?.role?.as("text")}
                     type="text"
                     bind:value={contactData.role}
-                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.fields?.role?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
+                    class="mt-1 block w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 {(contactFields?.role?.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 />
-                {#each (contactFields?.fields?.role?.issues?.() ?? []) as issue}
+                {#each (contactFields?.role?.issues?.() ?? []) as issue}
                     <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
                 {/each}
             </div>
@@ -419,8 +419,7 @@
                 >{i18n.notes}</label
             >
             <textarea
-                {...contactFields?.fields?.notes?.as("textarea")}
-                name={`${prefix}.notes`}
+                {...contactFields?.notes?.as("textarea")}
                 bind:value={contactData.notes}
                 rows="3"
                 class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -429,8 +428,7 @@
 
         <div class="flex items-center gap-2 pt-2">
             <input
-                {...contactFields?.fields?.isPublic?.as("checkbox")}
-                name={`${prefix}.isPublic`}
+                {...contactFields?.isPublic?.as("checkbox")}
                 type="checkbox"
                 bind:checked={contactData.isPublic}
                 class="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500"
@@ -440,16 +438,34 @@
             </label>
         </div>
 
+        <div class="flex items-center gap-2 pt-1">
+            <label class="flex items-center gap-2 cursor-pointer text-sm font-medium text-gray-700">
+                <input
+                    {...contactFields?.notifyOnChanges?.as("checkbox")}
+                    type="checkbox"
+                    checked={Boolean(contactData.notifyOnChanges)}
+                    onchange={(e) => {
+                        contactData.notifyOnChanges = e.currentTarget.checked;
+                    }}
+                    class="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500"
+                />
+                <span>
+                    {i18n.notifyOnChangesLabel} ({i18n.notifyOnChangesDescription})
+                </span>
+            </label>
+        </div>
+
         {#if listTagsRemote}
             <div>
-                <h3 class="text-sm font-medium text-gray-700 flex items-center gap-2 mb-2">
-                    <TagIcon size={16} class="text-indigo-500" />
+                <h3 class="text-lg font-semibold mb-2 flex items-center gap-2">
+                    <TagIcon size={18} class="text-blue-600" />
                     {labels?.tags ?? "Tags"}
                 </h3>
-                <EntityManager
+                <TagManager
                     title={labels?.tags ?? "Tag"}
                     icon={TagIcon}
                     mode="embedded"
+                    preferenceKey="em_filters_contact_tags"
                     initialItems={initialTags}
                     listItemsRemote={listTagsRemote}
                     onchange={(ids: any, items: any) => {
@@ -459,64 +475,10 @@
                     createSchema={createTagSchema}
                     updateRemote={updateTagRemote}
                     updateSchema={updateTagSchema}
-                    deleteItemRemote={deleteTagRemote ? async (ids: string[]) => {
-                        return await handleDelete({
-                            ids,
-                            deleteFn: deleteTagRemote,
-                            itemName: labels?.tag ?? "tag",
-                        });
-                    } : undefined}
-                    getFormData={(t: any) => t}
-                    searchPredicate={(t: any, q: string) => t.name.toLowerCase().includes(q.toLowerCase())}
-                    linkItemLabel={labels?.linkTag ?? "Link Tag"}
-                    associatedItemLabel={labels?.associatedTags ?? "Associated Tags"}
-                    searchPlaceholder={labels?.searchTags ?? "Search tags..."}
-                    noItemsLabel={labels?.noTags ?? "No tags associated."}
-                    quickCreateLabel={labels?.quickCreateTag ?? "Quick Create Tag"}
-                >
-                    {#snippet renderItemLabel(tag: any)}
-                        {tag.name}
-                    {/snippet}
-                    {#snippet renderForm({ remoteFunction: state, schema, initialData: formData, onSuccess, onCancel, id }: any)}
-                        <form
-                            {...state.preflight(schema).enhance(async ({ submit }: { submit: any }) => {
-                                try {
-                                    const res = await submit();
-                                    if (res && res.success !== false) {
-                                        onSuccess(res);
-                                    }
-                                } catch (err) {
-                                    console.error("[ContactFields] Tag Quick Create Error:", err);
-                                }
-                            })}
-                            class="space-y-4 p-4"
-                        >
-                            {#if id && state.fields?.id}
-                                <input {...state.fields?.id?.as("hidden", id)} />
-                            {/if}
-                            <div>
-                                <label for="tag-name" class="block text-sm font-medium text-gray-700">{i18n.summary}</label>
-                                <input 
-                                    {...state.fields?.name?.as("text")}
-                                    class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
-                                    value={formData?.name ?? ""}
-                                />
-                                {#each (state.fields?.name?.issues?.() ?? []) as issue}
-                                    <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
-                                {/each}
-                            </div>
-                            <div class="flex justify-end gap-2 pt-4 border-t">
-                                <Button variant="outline" type="button" onclick={onCancel}>{m?.cancel?.() ?? "Cancel"}</Button>
-                                <AsyncButton 
-                                    type="submit" 
-                                    loading={state.pending}
-                                >
-                                    {id ? (m?.update?.() ?? "Update") : (m?.create?.() ?? "Create")}
-                                </AsyncButton>
-                            </div>
-                        </form>
-                    {/snippet}
-                </EntityManager>
+                    readItemRemote={readTagRemote}
+                    {labels}
+                    {m}
+                />
             </div>
         {:else}
             <div>
@@ -570,7 +532,8 @@
                             >
                                 <span
                                     >{c.displayName ||
-                                        `${c.givenName || ""} ${c.familyName || ""}`.trim()}</span
+                                        `${c.givenName || ""} ${c.familyName || ""}`.trim() ||
+                                        c.company}</span
                                 >
                                 <Plus size={14} class="text-gray-400" />
                             </button>

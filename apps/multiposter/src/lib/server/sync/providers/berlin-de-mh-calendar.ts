@@ -6,9 +6,11 @@ import type {
     SyncDirection
 } from '../types';
 import { parsePricing } from '../utils/pricing';
-import { resolveContactForEventId } from '$lib/server/contact-resolution';
-import { env } from '$env/dynamic/private';
+import { resolveContactForEventId } from '#lib/server/contact-resolution.js';
+import { BERLIN_DE_MH_API_URL, ORG_NAME, ORG_WWW } from '$app/env/private';
 import { htmlToPlainText } from '../utils/html';
+import { formatProviderDescription } from '../utils/signup';
+import { isSeriesItem } from '#lib/utils/event-series.js';
 
 /**
  * Berlin.de Marzahn-Hellersdorf Calendar sync provider
@@ -26,10 +28,34 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
     readonly supportsWebhooks = false;
     readonly supportedDirections: SyncDirection[] = ['push'];
     readonly supportedEntityTypes: ('event' | 'announcement')[] = ['event'];
+    readonly supportsNativeRecurrence = false;
+    readonly defaultLanguage = 'de';
+    readonly supportsNativeSignUp = false;
 
     shouldSyncEvent(event: any): boolean {
         if (event.status === 'cancelled') return false;
         if (event.status === 'tentative' || !event.isPublic) return false;
+
+        // Berlin.de MH restriction: recurring event series must never be synced due to the district approval system
+        if (isSeriesItem(event)) {
+            return false;
+        }
+
+        // Berlin.de restriction: dates in the past or > 365 days in the future are not allowed
+        if (event.startDateTime) {
+            const start = new Date(event.startDateTime);
+            const now = new Date();
+            const end = event.endDateTime ? new Date(event.endDateTime) : start;
+            if (end.getTime() < now.getTime()) {
+                return false;
+            }
+
+            const maxFuture = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
+            if (start.getTime() > maxFuture.getTime()) {
+                return false;
+            }
+        }
+
         return true;
     }
 
@@ -37,7 +63,7 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
     private sessionCookie?: string;
 
     private get baseUrl(): string {
-        return env.BERLIN_DE_MH_API_URL || 'https://www.berlin.de/land/kalender/admin/index.php';
+        return BERLIN_DE_MH_API_URL || 'https://www.berlin.de/land/kalender/admin/index.php';
     }
 
     /**
@@ -221,7 +247,7 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
 
         // Parse existing cookies
         if (this.sessionCookie) {
-            this.sessionCookie.split(';').forEach(c => {
+            this.sessionCookie.split(';').forEach((c) => {
                 const parts = c.split('=');
                 if (parts.length >= 2) {
                     const key = parts[0].trim();
@@ -470,7 +496,14 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
      */
     private async submitText(editId: string, event: ExternalEvent): Promise<void> {
         // Convert HTML description to readable plain text
-        const rawDescription = event.description || event.summary;
+        const rawDescription =
+            formatProviderDescription(event, {
+                supportsHtml: false,
+                defaultLanguage: this.defaultLanguage,
+                configLanguage: this.config?.settings?.preferredLanguage,
+                skipSignUpPrompt: this.supportsNativeSignUp,
+                fallbackDescription: event.summary
+            }) || event.summary;
         const plainDescription = htmlToPlainText(rawDescription);
 
         await this.postForm(this.editUrl(editId, 'text'), {
@@ -505,7 +538,7 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
         try {
             const detailsRes = await this.authedFetch(editUrl);
             const detailsHtml = await detailsRes.text();
-            const existingKats = [...detailsHtml.matchAll(/remkat=(\d+)/gi)].map(m => m[1]);
+            const existingKats = [...detailsHtml.matchAll(/remkat=(\d+)/gi)].map((m) => m[1]);
             for (const katId of existingKats) {
                 await this.authedFetch(`${editUrl}&remkat=${katId}`);
                 await this.delay(200);
@@ -535,7 +568,7 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
      *   6. Save the veranstalter block
      */
     private async submitDetailsOrganizer(editId: string, event: ExternalEvent): Promise<void> {
-        const orgName = env.ORG_NAME;
+        const orgName = ORG_NAME;
         if (!orgName) return;
 
         const resetUrl = `${this.baseUrl}?modul=veranstaltungen&action=edit&editid=${editId}&edit_action=details&set_veranstalter=0`;
@@ -635,7 +668,7 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
      *   6. Save the veranstaltungsort block
      */
     private async submitDetailsVenue(editId: string, event: ExternalEvent): Promise<void> {
-        const orgName = env.ORG_NAME;
+        const orgName = ORG_NAME;
         if (!orgName) return;
 
         const resetUrl = `${this.baseUrl}?modul=veranstaltungen&action=edit&editid=${editId}&edit_action=details&set_veranstaltungsort=0`;
@@ -760,9 +793,7 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
         const html = await response.text();
 
         // Check for the system restriction message in the HTML
-        if (html.includes('Es wurden keine gültigen Termine ausgewählt') ||
-            (html.includes('Vergangenheit') && html.includes('gelöscht')) ||
-            (html.includes('365 Tage') && html.includes('Zukunft'))) {
+        if (html.includes('Es wurden keine gültigen Termine ausgewählt') || html.includes('Vergangenheit') && html.includes('gelöscht') || html.includes('365 Tage') && html.includes('Zukunft')) {
             throw new Error('Berlin.de restriction: Es wurden keine gültigen Termine ausgewählt. Termine in der Vergangenheit oder mehr als 365 Tage in der Zukunft sind nicht zulässig.');
         }
     }
@@ -781,7 +812,7 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
         }
 
         // Homepage from ORG_WWW env variable
-        const orgWww = env.ORG_WWW;
+        const orgWww = ORG_WWW;
         if (orgWww) {
             data.update_homepage = orgWww;
         }
@@ -874,7 +905,7 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
     // ----------------------------------------------------------------
 
     private async delay(ms: number): Promise<void> {
-        return new Promise(resolve => setTimeout(resolve, ms));
+        return new Promise((resolve) => setTimeout(resolve, ms));
     }
 
     /**
@@ -905,7 +936,7 @@ export class BerlinDeMhCalendarProvider implements SyncProvider {
             });
 
             const parts = berlinFormatter.formatToParts(date);
-            const get = (type: string) => parts.find(p => p.type === type)?.value || '0';
+            const get = (type: string) => parts.find((p) => p.type === type)?.value || '0';
 
             return new Date(
                 parseInt(get('year')),

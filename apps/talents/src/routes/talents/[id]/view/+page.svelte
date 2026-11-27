@@ -1,9 +1,9 @@
 <script lang="ts">
     import { page } from "$app/state";
     import { readTalent } from "../read.remote";
-import TaskList from "$lib/components/tasks/TaskList.svelte";
+import TaskList from "#lib/components/tasks/TaskList.svelte";
 
-    import { LoadingSection, ErrorSection, Button } from "@ac/ui";
+    import { LoadingSection, ErrorSection, Button, getLastListUrl, recordActiveItem } from "@ac/ui";
     import {
         Mail,
         Phone,
@@ -15,27 +15,37 @@ import TaskList from "$lib/components/tasks/TaskList.svelte";
         Edit,
         Clock,
         Plane,
+        Banknote,
     } from "@lucide/svelte";
-    import { breadcrumbState } from "$lib/stores/breadcrumb.svelte";
+    import RequestTimeOffModal from "#lib/components/time-off/RequestTimeOffModal.svelte";
+    import { breadcrumbState } from "#lib/stores/breadcrumb.svelte.js";
 
     const id = $derived(page.params.id as string);
+    const talentQuery = $derived(readTalent(id));
+    const talent = $derived(talentQuery.current);
+
+    let showTimeOffModal = $state(false);
 
     $effect(() => {
-        readTalent(id).then((t) => {
-            if (t?.contact) {
-                breadcrumbState.set({
-                    feature: "talents",
-                    current: `View: ${t.contact.displayName}`,
-                });
-            }
-        }).catch(() => {});
+        if (id) {
+            recordActiveItem("talents", id);
+        }
+    });
+
+    $effect(() => {
+        if (talent?.contact) {
+            breadcrumbState.set({
+                feature: "talents",
+                current: `View: ${talent.contact.displayName}`,
+            });
+        }
     });
 </script>
 
 <div class="max-w-4xl mx-auto px-4 py-8">
     <div class="mb-6 flex items-center justify-between">
         <a
-            href="/talents"
+            href={getLastListUrl("talents", "/talents")}
             class="flex items-center text-sm text-gray-500 hover:text-gray-900"
         >
             <ArrowLeft size={16} class="mr-1" /> Back to Talents
@@ -48,13 +58,12 @@ import TaskList from "$lib/components/tasks/TaskList.svelte";
     </div>
 
     <svelte:boundary>
-        {#if $effect.pending()}
+        {#if $effect.pending() || (talentQuery.loading && !talent)}
             <LoadingSection message="Loading talent details..." />
-        {/if}
-        <div class={[$effect.pending() && "opacity-50 pointer-events-none"]}>
-            {#await readTalent(id) then talent}
-                {#if talent && talent.contact}
-                    {@const contact = talent.contact as any}
+        {:else if talentQuery.error}
+            <ErrorSection headline="Error loading talent" message={talentQuery.error.message} />
+        {:else if talent && talent.contact}
+            {@const contact = talent.contact as any}
                     <div
                         class="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden"
                     >
@@ -113,18 +122,26 @@ import TaskList from "$lib/components/tasks/TaskList.svelte";
                                                 Time Tracking
                                             </Button>
                                         </a>
-                                        <a href="/time-off" class="flex-1 min-w-[140px]">
+                                        <Button
+                                            variant="outline"
+                                            onclick={() => (showTimeOffModal = true)}
+                                            class="flex-1 min-w-[140px] justify-start bg-white hover:bg-indigo-50 border-indigo-200 text-indigo-700"
+                                        >
+                                            <Plane size={16} class="mr-2" />
+                                            Request Time Off
+                                        </Button>
+                                        <a href="/my-payroll" class="flex-1 min-w-[140px]">
                                             <Button variant="outline" class="w-full justify-start bg-white hover:bg-indigo-50 border-indigo-200 text-indigo-700">
-                                                <Plane size={16} class="mr-2" />
-                                                Time Off
+                                                <Banknote size={16} class="mr-2" />
+                                                Payslips
                                             </Button>
                                         </a>
                                     </div>
                                 </section>
 
-                                <!-- Operational Objectives Section -->
+                                <!-- Tasks & Approvals Section -->
                                 <section class="space-y-4">
-                                    <h2 class="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-4 outline-none">Operational Objectives</h2>
+                                    <h2 class="text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-4 outline-none">Tasks & Approvals</h2>
                                     <TaskList />
                                 </section>
 
@@ -138,16 +155,16 @@ import TaskList from "$lib/components/tasks/TaskList.svelte";
                                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                         {#each contact.emails || [] as email}
                                             <div
-                                                class="flex items-start gap-3 p-3 rounded-lg bg-gray-50 border border-gray-100"
+                                                class="flex items-start gap-3 p-3 rounded-lg bg-gray-50 border border-gray-100 min-w-0"
                                             >
                                                 <div
-                                                    class="p-2 bg-white rounded-md shadow-sm text-blue-600"
+                                                    class="p-2 bg-white rounded-md shadow-sm text-blue-600 shrink-0"
                                                 >
                                                     <Mail size={18} />
                                                 </div>
-                                                <div>
+                                                <div class="min-w-0 flex-1">
                                                     <p
-                                                        class="text-sm font-medium text-gray-900"
+                                                        class="text-sm font-medium text-gray-900 break-all"
                                                     >
                                                         {email.value}
                                                     </p>
@@ -162,16 +179,16 @@ import TaskList from "$lib/components/tasks/TaskList.svelte";
 
                                         {#each contact.phones || [] as phone}
                                             <div
-                                                class="flex items-start gap-3 p-3 rounded-lg bg-gray-50 border border-gray-100"
+                                                class="flex items-start gap-3 p-3 rounded-lg bg-gray-50 border border-gray-100 min-w-0"
                                             >
                                                 <div
-                                                    class="p-2 bg-white rounded-md shadow-sm text-green-600"
+                                                    class="p-2 bg-white rounded-md shadow-sm text-green-600 shrink-0"
                                                 >
                                                     <Phone size={18} />
                                                 </div>
-                                                <div>
+                                                <div class="min-w-0 flex-1">
                                                     <p
-                                                        class="text-sm font-medium text-gray-900"
+                                                        class="text-sm font-medium text-gray-900 break-all"
                                                     >
                                                         {phone.value}
                                                     </p>
@@ -391,10 +408,13 @@ import TaskList from "$lib/components/tasks/TaskList.svelte";
                         >
                     </div>
                 {/if}
-            {/await}
-        </div>
         {#snippet failed(error: unknown)}
             <ErrorSection headline="Error" message={error instanceof Error ? error.message : "An error occurred"} />
         {/snippet}
     </svelte:boundary>
 </div>
+
+<RequestTimeOffModal
+    bind:open={showTimeOffModal}
+    talentId={id}
+/>

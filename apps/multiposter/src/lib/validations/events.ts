@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import * as m from '$lib/paraglide/messages';
+import * as m from '#lib/paraglide/messages.js';
 
 const recurrenceSchema = v.union([v.array(v.string()), v.string()]);
 const attendeesSchema = v.array(v.object({
@@ -50,13 +50,27 @@ export const eventBaseSchema = v.object({
 	guestsCanSeeOtherGuests: v.optional(v.union([v.boolean(), v.string()])),
 	resourceIds: v.optional(v.union([v.array(v.string()), v.string()])),
 	contactIds: v.optional(v.string()),
+	contactRolesJson: v.optional(v.string()),
 	categoryBerlinDotDe: v.optional(v.string()),
 	ticketPrice: v.pipe(v.string(), v.minLength(1, m.ticket_price_required?.() ?? 'Ticket price is required')),
 	ticketPriceUnknown: v.optional(v.union([v.boolean(), v.string()])),
+	currency: v.optional(v.string(), 'EUR'),
 	tags: v.optional(v.string()),
 	syncIds: v.optional(v.union([v.array(v.string()), v.string()])),
 	status: v.optional(v.string()),
 	heroImage: v.optional(v.string()),
+	participantsCount: v.optional(v.union([v.number(), v.string()])),
+	signUpMode: v.optional(v.picklist(['off', 'recommended', 'required']), 'off'),
+	signUpClosureDate: v.optional(v.string()),
+	signUpRecurrence: v.optional(recurrenceSchema),
+	signUpContactId: v.optional(v.string()),
+	signUpContactOverridden: v.optional(v.union([v.boolean(), v.string()])),
+	contactPartySizesJson: v.optional(v.string()),
+	contactParticipationStatusesJson: v.optional(v.string()),
+	priceIds: v.optional(v.union([v.array(v.string()), v.string()])),
+	prepMinutes: v.optional(v.union([v.number(), v.string()])),
+	teardownMinutes: v.optional(v.union([v.number(), v.string()])),
+
 });
 
 /**
@@ -70,5 +84,12 @@ export const createEventSchema = eventBaseSchema;
  */
 export const updateEventSchema = v.object({
     ...v.partial(eventBaseSchema).entries,
-    id: v.pipe(v.string(), v.uuid())
+    id: v.pipe(v.string(), v.minLength(1)),
+    seriesMode: v.optional(v.string()),
+});
+
+export const updateEventsStatusSchema = v.object({
+	ids: v.array(v.string()),
+	status: v.picklist(['confirmed', 'tentative', 'cancelled', 'draft']),
+	updateSeries: v.optional(v.boolean()),
 });

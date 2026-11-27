@@ -1,121 +1,26 @@
 import * as v from 'valibot';
 import { query } from '$app/server';
-import { contact, locationContact, contactTag, tag } from '@ac/db';
-import type { Contact as DbContact } from '@ac/db';
-import { db } from '@ac/db';
-import { desc, eq, inArray, and, or, ilike, sql } from '@ac/db';
-import { getAuthenticatedUser, ensureAccess } from '$lib/server/authorization';
+import { listContacts as queryContacts } from '@ac/db';
+import { getAuthenticatedUser, ensureAccess } from '#lib/server/authorization.js';
 import { contactPaginationSchema as PaginationSchema, type Contact, type PaginatedResult } from '@ac/validations';
+import { cached, getNamespaceVersion, CACHE_NAMESPACES, cacheKeys, hashParams } from '#lib/server/cache/index.js';
 
 /**
  * Query: List all contacts
  */
 export const listContacts = query(PaginationSchema, async (input: v.InferOutput<typeof PaginationSchema>): Promise<PaginatedResult<Contact>> => {
-	const user = getAuthenticatedUser();
-	ensureAccess(user, 'contacts');
+    const user = getAuthenticatedUser();
+    ensureAccess(user, 'contacts');
 
-	const { page = 1, limit = 50, search = '', locationId, tagId, associatedWith } = input || {};
-	console.log("[listContacts] input:", { page, limit, search, locationId, tagId, associatedWith });
-	const offset = (page - 1) * limit;
+    const version = await getNamespaceVersion(CACHE_NAMESPACES.CONTACTS);
+    const key = cacheKeys.contactsList(version, hashParams(input));
 
-	let baseQuery = db.select({ id: contact.id }).from(contact).groupBy(contact.id).$dynamic();
-	
-	const conditions = [];
-
-    if (associatedWith) {
-        if (associatedWith.type === 'event') {
-            const { eventContact } = await import('@ac/db');
-            baseQuery = baseQuery.innerJoin(eventContact, eq(contact.id, eventContact.contactId)) as any;
-            conditions.push(eq(eventContact.eventId, associatedWith.id));
-        }
+    try {
+        return await cached(key, 300, async () => {
+            return (await queryContacts(input)) as unknown as PaginatedResult<Contact>;
+        });
+    } catch (err) {
+        console.error('[listContacts error]:', err);
+        throw err;
     }
-
-	if (search) {
-		conditions.push(or(
-			ilike(contact.displayName, `%${search}%`),
-			ilike(contact.givenName, `%${search}%`),
-			ilike(contact.familyName, `%${search}%`)
-		));
-	}
-
-	if (locationId) {
-		const ids = Array.isArray(locationId) ? locationId : [locationId];
-		baseQuery = baseQuery.leftJoin(locationContact, eq(contact.id, locationContact.contactId)) as any;
-		conditions.push(inArray(locationContact.locationId, ids));
-	}
-
-	if (tagId) {
-		const ids = Array.isArray(tagId) ? tagId : [tagId];
-		baseQuery = baseQuery.leftJoin(contactTag, eq(contact.id, contactTag.contactId)) as any;
-		conditions.push(inArray(contactTag.tagId, ids));
-	}
-
-	if (conditions.length > 0) {
-		baseQuery = baseQuery.where(and(...conditions as any)) as any;
-	}
-
-	const countResult = await db.execute(sql`SELECT count(*) FROM (${baseQuery}) AS subquery`);
-	const total = Number(countResult[0]?.count || 0);
-
-    if (total === 0) {
-        return { data: [], total: 0 };
-    }
-
-    const { sortField = 'updatedAt', sortOrder = 'desc' } = input || {};
-    
-    let orderExpression: any;
-    if (sortField === 'displayName') {
-        orderExpression = sortOrder === 'desc' 
-            ? sql`lower(${contact.displayName}) desc nulls last` 
-            : sql`lower(${contact.displayName}) asc nulls last`;
-    } else {
-        const orderField = sortField === 'createdAt' ? contact.createdAt : contact.updatedAt;
-        orderExpression = sortOrder === 'desc' ? sql`${orderField} desc nulls last` : sql`${orderField} asc nulls last`;
-    }
-
-	const paginatedIdsResult = await baseQuery
-		.orderBy(orderExpression)
-		.limit(limit)
-		.offset(offset);
-        
-	const ids = paginatedIdsResult.map((r: any) => r.id);
-
-	if (ids.length === 0) {
-		console.log("[listContacts] No IDs found for query");
-		return { data: [], total };
-	}
-
-    const rawResults = await db.query.contact.findMany({
-        where: inArray(contact.id, ids),
-        with: { user: true },
-        orderBy: [orderExpression]
-    });
-
-	const data = rawResults.map((row) => ({
-		...row,
-        displayName: row.displayName || '',
-        givenName: row.givenName ?? undefined,
-        familyName: row.familyName ?? undefined,
-        middleName: row.middleName ?? undefined,
-        honorificPrefix: row.honorificPrefix ?? undefined,
-        honorificSuffix: row.honorificSuffix ?? undefined,
-        birthday: row.birthday?.toISOString() ?? undefined,
-        gender: row.gender ?? undefined,
-        company: row.company ?? undefined,
-        department: row.department ?? undefined,
-        role: row.role ?? undefined,
-        vCardPath: row.vCardPath?.includes('/api/') ? row.vCardPath : `/api/contacts/${row.id}/contact.vcf`,
-        qrCodePath: row.qrCodePath?.includes('/api/') ? row.qrCodePath : `/api/contacts/${row.id}/qr.png`,
-        notes: row.notes ?? undefined,
-		createdAt: row.createdAt.toISOString(),
-		updatedAt: row.updatedAt.toISOString(),
-		emails: [],
-		phones: [],
-		addresses: [],
-		locationAssociations: [],
-		relations: [],
-		tags: [],
-	}));
-
-	return { data, total };
 });

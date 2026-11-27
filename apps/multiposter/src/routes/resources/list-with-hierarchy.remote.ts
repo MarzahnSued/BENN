@@ -1,14 +1,15 @@
 import { type InferSelectModel, eq, getTableColumns, inArray, and } from '@ac/db';
 import { query } from '$app/server';
 import { resource, resourceRelation, location, resourceLocation } from '@ac/db';
-import { getAuthenticatedUser, ensureAccess } from '$lib/server/authorization';
+import { getAuthenticatedUser, ensureAccess } from '#lib/server/authorization.js';
 import { db } from '@ac/db';
 import { PaginationSchema } from '@ac/validations';
+import { sortHierarchically } from '@ac/ui/utils';
 
 
 export type ResourceWithHierarchy = InferSelectModel<typeof resource> & {
-
     locationName?: string | null;
+    locationNames?: string[];
     parentIds: string[];
     childIds: string[];
     level: number; // Depth in hierarchy (0 = root)
@@ -32,23 +33,27 @@ export const listResourcesWithHierarchy = query(PaginationSchema, async (input):
 
     if (associatedWith) {
         if (associatedWith.type === 'event') {
-            const { eventResource } = await import('@ac/db');
+            const { eventResource, eq } = await import('@ac/db');
             baseQuery = baseQuery.innerJoin(eventResource, eq(resource.id, eventResource.resourceId)) as any;
             baseQuery = baseQuery.where(eq(eventResource.eventId, associatedWith.id)) as any;
+        } else {
+            const { sql } = await import('@ac/db');
+            baseQuery = baseQuery.where(sql`1 = 0`) as any;
         }
     }
 
     const resources = await baseQuery;
 
-
     // Fetch all location associations for these resources
     const resourceIds = resources.map(r => r.id);
     const locationMap = new Map<string, string[]>();
+    const locationIdMap = new Map<string, string[]>();
 
     if (resourceIds.length > 0) {
         const locAssociations = await db
             .select({
                 resourceId: resourceLocation.resourceId,
+                locationId: resourceLocation.locationId,
                 locationName: location.name,
             })
             .from(resourceLocation)
@@ -57,15 +62,53 @@ export const listResourcesWithHierarchy = query(PaginationSchema, async (input):
 
         locAssociations.forEach(assoc => {
             const names = locationMap.get(assoc.resourceId) || [];
-            names.push(assoc.locationName);
+            if (!names.includes(assoc.locationName)) {
+                names.push(assoc.locationName);
+            }
             locationMap.set(assoc.resourceId, names);
+
+            const ids = locationIdMap.get(assoc.resourceId) || [];
+            if (assoc.locationId && !ids.includes(assoc.locationId)) {
+                ids.push(assoc.locationId);
+            }
+            locationIdMap.set(assoc.resourceId, ids);
+        });
+
+        const directLocAssociations = await db
+            .select({
+                resourceId: resource.id,
+                locationId: resource.locationId,
+                locationName: location.name,
+            })
+            .from(resource)
+            .innerJoin(location, eq(resource.locationId, location.id))
+            .where(inArray(resource.id, resourceIds));
+
+        directLocAssociations.forEach(assoc => {
+            const names = locationMap.get(assoc.resourceId) || [];
+            if (!names.includes(assoc.locationName)) {
+                names.push(assoc.locationName);
+            }
+            locationMap.set(assoc.resourceId, names);
+
+            const ids = locationIdMap.get(assoc.resourceId) || [];
+            if (assoc.locationId && !ids.includes(assoc.locationId)) {
+                ids.push(assoc.locationId);
+            }
+            locationIdMap.set(assoc.resourceId, ids);
         });
     }
 
-    const resourcesWithLocation = resources.map(r => ({
-        ...r,
-        locationName: locationMap.get(r.id)?.join(', ') || null,
-    }));
+    const resourcesWithLocation = resources.map(r => {
+        const locNames = locationMap.get(r.id) || [];
+        const locIds = locationIdMap.get(r.id) || (r.locationId ? [r.locationId] : []);
+        return {
+            ...r,
+            locationNames: locNames,
+            locationName: locNames.length > 0 ? locNames.join(', ') : null,
+            locationIds: locIds,
+        };
+    });
 
     // Fetch all relationships
     const relations = await db
@@ -104,30 +147,6 @@ export const listResourcesWithHierarchy = query(PaginationSchema, async (input):
         resource.childIds = childMap.get(id) || [];
     });
 
-    // Calculate levels (BFS from roots)
-    const roots = Array.from(resourceMap.values()).filter(r => r.parentIds.length === 0);
-    const queue: Array<{ id: string; level: number }> = roots.map(r => ({ id: r.id, level: 0 }));
-    const visited = new Set<string>();
-
-    while (queue.length > 0) {
-        const { id, level } = queue.shift()!;
-        if (visited.has(id)) continue;
-        visited.add(id);
-
-        const resource = resourceMap.get(id);
-        if (resource) {
-            resource.level = level;
-            resource.childIds.forEach(childId => {
-                if (!visited.has(childId)) {
-                    queue.push({ id: childId, level: level + 1 });
-                }
-            });
-        }
-    }
-
-    // Convert to array and sort by level, then name
-    return Array.from(resourceMap.values()).sort((a, b) => {
-        if (a.level !== b.level) return a.level - b.level;
-        return a.name.localeCompare(b.name);
-    });
+    // Return resources in pre-order hierarchical traversal (children directly beneath parents)
+    return sortHierarchically(Array.from(resourceMap.values()), 'name', 'asc');
 });

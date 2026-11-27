@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
-    import * as m from "$lib/paraglide/messages";
-    import { EntityManager, Button, AsyncButton, translateIssue } from "@ac/ui";
+    import * as m from "#lib/paraglide/messages.js";
+    import { EntityManager, Button, AsyncButton, translateIssue, getLastListUrl, useFormValidationFeedback } from "@ac/ui";
     import {
         MapPin,
         Users,
@@ -20,6 +20,7 @@
     import ShiftplanTalentParticipation from "./ShiftplanTalentParticipation.svelte";
     import { toast } from "svelte-sonner";
     import { goto } from "$app/navigation";
+    import { getTalentFilterGroups } from "#lib/filters/index.js";
 
     let {
         remoteFunction,
@@ -29,6 +30,9 @@
     }: any = $props();
 
     const rf = $derived(remoteFunction as any);
+    const feedback = useFormValidationFeedback(() => rf, {
+        message: () => "Bitte korrigieren Sie die Formularfehler",
+    });
 
     // Derived prop shortcuts
     const initialSchedule = $derived(initialData?.schedule);
@@ -97,7 +101,7 @@
                     return;
                 }
                 toast.success("Shiftplan template saved successfully");
-                goto("/shiftplans");
+                goto(getLastListUrl("shiftplans", "/shiftplans"));
             })}
         class="space-y-8"
     >
@@ -246,6 +250,7 @@
                     title="Talents"
                     icon={Users}
                     mode="embedded"
+                    filters={getTalentFilterGroups(m)}
                     type="shiftplan"
                     entityId={initialData.id}
                     listItemsRemote={() => listTalents()}
@@ -289,11 +294,13 @@
         {/if}
 
         <div class="pt-6 border-t border-gray-100 flex justify-end gap-3">
-            <Button variant="outline" onclick={() => goto("/shiftplans")}
+            <Button variant="outline" onclick={() => goto(getLastListUrl("shiftplans", "/shiftplans"))}
                 >Cancel</Button
             >
             <AsyncButton
                 type="submit"
+                loading={rf.pending}
+                loadingLabel={isUpdating ? "Wird gespeichert..." : "Wird angelegt..."}
                 class="bg-purple-600 hover:bg-purple-700 text-white min-w-[140px]"
             >
                 {isUpdating ? "Update Changes" : "Create Template"}

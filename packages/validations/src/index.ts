@@ -1,4 +1,5 @@
 export * from './contacts.js';
+export * from './contact-matching.js';
 export * from './locations.js';
 export * from './users.js';
 export * from './talents.js';
@@ -14,3 +15,16 @@ export * from './synchronizations.js';
 export * from './time-off.js';
 export * from './contracts.js';
 export * from './tags.js';
+export * from './consumables.js';
+export * from './recipes.js';
+export * from './prices.js';
+export * from './event-roles.js';
+export * from './payroll.js';
+export * from './conditions.js';
+export * from './tasks.js';
+export * from './hmos.js';
+export * from './gdpr.js';
+export * from './currencies.js';
+export * from './recruitment.js';
+export * from './goals.js';
+

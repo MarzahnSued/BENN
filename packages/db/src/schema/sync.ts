@@ -5,7 +5,7 @@ import { user } from "./auth";
 
 export const syncConfig = pgTable("sync_config", {
     id: uuid("id").primaryKey().defaultRandom(),
-    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
     name: text("name").notNull(),
     providerId: text("provider_id"),
     providerType: text("provider_type").notNull(),
@@ -65,6 +65,9 @@ export const syncMapping = pgTable("sync_mapping", {
     contactId: uuid("contact_id"),
     tagId: uuid("tag_id"),
     resourceId: uuid("resource_id"),
+    shiftPlanId: uuid("shift_plan_id"),
+    talentId: uuid("talent_id"),
+    jobPostingId: uuid("job_posting_id"),
     providerId: text("provider_id"),
     etag: text("etag"),
     metadata: jsonb("metadata"),

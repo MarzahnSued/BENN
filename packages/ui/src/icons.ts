@@ -61,4 +61,25 @@ export const ICONS = {
         path: 'M17.8 19.2L16 11l3.5-3.5C21 6 21.5 4 21 3.5c-.5-.5-2.5 0-4 1.5L13.5 8.5L5.3 6.7c-.5-.1-1.1.1-1.4.5s-.3 1.1-.1 1.6l4 5.5l-3.5 3.5l-2.1-.7c-.4-.1-.8 0-1.1.2s-.5.6-.5 1c0 .1 0 .1 0 .2l.4 1.9l.4.4l1.9.4c.1 0 .1 0 .2 0c.4 0 .8-.2 1-.5s.3-.7.2-1.1l-.7-2.1l3.5-3.5l5.5 4c.5.2 1.2.1 1.6-.1s.6-.9.5-1.4z',
         strokeWidth: 2
     } satisfies IconDef,
+    fileText: {
+        path: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8 M10 9H8',
+        strokeWidth: 2
+    } satisfies IconDef,
+    banknote: {
+        path: 'M2 6h20v12H2z M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M6 12h.01 M18 12h.01',
+        strokeWidth: 2
+    } satisfies IconDef,
+    heartPulse: {
+        path: 'M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z M3.22 12H9.5l.5-1 2 4.5 2-7 1.5 3.5h5.27',
+        strokeWidth: 2
+    } satisfies IconDef,
+    target: {
+        path: 'M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 16a6 6 0 1 1 6-6 6 6 0 0 1-6 6zm0-8a2 2 0 1 0 2 2 2 2 0 0 0-2-2z',
+        strokeWidth: 2
+    } satisfies IconDef,
+    tag: {
+        path: 'M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z M7 7h.01',
+        strokeWidth: 2
+    } satisfies IconDef,
 } as const;
+

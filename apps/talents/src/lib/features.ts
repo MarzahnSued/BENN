@@ -1,5 +1,5 @@
 import { ICONS } from '@ac/ui';
-import type { TalentFeature } from '$lib/authorization';
+import type { TalentFeature } from '#lib/authorization.js';
 
 export interface FeatureMeta {
     key: TalentFeature;
@@ -64,6 +64,66 @@ export const FEATURES: readonly FeatureMeta[] = [
         category: 'self-service'
     },
     {
+        key: 'my-payroll',
+        title: 'My Payslips',
+        description: 'View your monthly payslips, remuneration breakdowns and tax statements.',
+        href: '/my-payroll',
+        buttonText: 'View Payslips',
+        claim: 'my-payroll',
+        icon: 'banknote',
+        gradientFrom: 'from-emerald-50',
+        gradientTo: 'to-green-50',
+        borderClass: 'border-emerald-100',
+        buttonClass: 'bg-emerald-600 hover:bg-emerald-700',
+        order: 4,
+        category: 'self-service'
+    },
+    {
+        key: 'tasks',
+        title: 'Tasks & Approvals',
+        description: 'Shared management approvals, experience-based pay raises, and operational tasks.',
+        href: '/tasks',
+        buttonText: 'View Tasks',
+        claim: 'tasks',
+        icon: 'checkSquare',
+        gradientFrom: 'from-indigo-50',
+        gradientTo: 'to-purple-50',
+        borderClass: 'border-indigo-100',
+        buttonClass: 'bg-indigo-600 hover:bg-indigo-700',
+        order: 9,
+        category: 'management'
+    },
+    {
+        key: 'recruitment',
+        title: 'Recruitment & Onboarding',
+        description: 'Job roles, hiring pipeline, structured interviews, customizable onboarding, and audit logging.',
+        href: '/recruitment',
+        buttonText: 'Open Pipeline',
+        claim: 'recruitment',
+        icon: 'briefcase',
+        gradientFrom: 'from-violet-50',
+        gradientTo: 'to-indigo-50',
+        borderClass: 'border-violet-100',
+        buttonClass: 'bg-violet-600 hover:bg-violet-700',
+        order: 9.5,
+        category: 'management'
+    },
+    {
+        key: 'careers',
+        title: 'Public Careers Portal',
+        description: 'Accessible, multilingual job board grouped by department with embeddable subview.',
+        href: '/careers',
+        buttonText: 'View Careers Site',
+        claim: 'careers',
+        icon: 'users',
+        gradientFrom: 'from-teal-50',
+        gradientTo: 'to-emerald-50',
+        borderClass: 'border-teal-100',
+        buttonClass: 'bg-teal-600 hover:bg-teal-700',
+        order: 4.5,
+        category: 'self-service'
+    },
+    {
         key: 'talents',
         title: 'Talents',
         description: 'Manage talent records, history timeline, and contact information.',
@@ -121,6 +181,66 @@ export const FEATURES: readonly FeatureMeta[] = [
         borderClass: 'border-rose-100',
         buttonClass: 'bg-rose-600 hover:bg-rose-700',
         order: 13,
+        category: 'management'
+    },
+    {
+        key: 'contracts',
+        title: 'Contracts',
+        description: 'Manage collective bargaining agreements, amendments, and pay scale contracts.',
+        href: '/contracts',
+        buttonText: 'Manage Contracts',
+        claim: 'contracts',
+        icon: 'fileText',
+        gradientFrom: 'from-blue-50',
+        gradientTo: 'to-indigo-50',
+        borderClass: 'border-blue-100',
+        buttonClass: 'bg-blue-600 hover:bg-blue-700',
+        order: 14,
+        category: 'management'
+    },
+    {
+        key: 'contract-frameworks',
+        title: 'Contract Frameworks',
+        description: 'Manage collective agreement frameworks, Tarifwerke (AWO Berlin, TV-L), and defaults.',
+        href: '/contract-frameworks',
+        buttonText: 'Manage Frameworks',
+        claim: 'contract-frameworks',
+        icon: 'briefcase',
+        gradientFrom: 'from-cyan-50',
+        gradientTo: 'to-sky-50',
+        borderClass: 'border-cyan-100',
+        buttonClass: 'bg-cyan-600 hover:bg-cyan-700',
+        order: 15,
+        category: 'management'
+    },
+    {
+        key: 'payroll',
+        title: 'Payroll',
+        description: 'Generate and manage payroll runs, German tax/SV deductions, and payslips.',
+        href: '/payroll',
+        buttonText: 'Manage Payroll',
+        claim: 'payroll',
+        icon: 'banknote',
+        gradientFrom: 'from-emerald-50',
+        gradientTo: 'to-teal-50',
+        borderClass: 'border-emerald-100',
+        buttonClass: 'bg-emerald-600 hover:bg-emerald-700',
+        order: 16,
+        category: 'management'
+    },
+    {
+        key: 'hmos',
+        title: 'Insurers & Social Providers',
+        description: 'Manage statutory health funds (GKV/PKV), accident insurers (BGs), and pension funds (ZVK/VBL).',
+        href: '/hmos',
+        buttonText: 'Manage Insurers',
+        claim: 'hmos',
+        icon: 'heartPulse',
+        gradientFrom: 'from-rose-50',
+        gradientTo: 'to-pink-50',
+        borderClass: 'border-rose-100',
+        buttonClass: 'bg-rose-600 hover:bg-rose-700',
+        order: 17,
         category: 'management'
     }
 ] as const;

@@ -1,10 +1,23 @@
 import { query } from '$app/server';
 import { db } from '@ac/db';
 import { kiosk, kioskLocation, location } from '@ac/db';
-import { getAuthenticatedUser, ensureAccess } from '$lib/server/authorization';
-import { desc, asc, eq, inArray, and, or, ilike, sql } from '@ac/db';
-import { kioskPaginationSchema as PaginationSchema, type Kiosk, type PaginatedResult } from '@ac/validations';
+import { getAuthenticatedUser, ensureAccess } from '#lib/server/authorization.js';
+import { desc, asc, eq, inArray, and, or, not, ilike, sql, exists } from '@ac/db';
+import { kioskPaginationSchema as PaginationSchema, parseFilterValue, type Kiosk, type PaginatedResult } from '@ac/validations';
 import * as v from 'valibot';
+
+function toSafeIsoString(date: Date | string | null | undefined): string | null {
+    if (!date) return null;
+    try {
+        const d = date instanceof Date ? date : new Date(date);
+        if (isNaN(d.getTime())) return null;
+        const year = d.getFullYear();
+        if (year < 1970 || year > 2100) return null;
+        return d.toISOString();
+    } catch {
+        return null;
+    }
+}
 
 /**
  * List all Kiosks
@@ -27,9 +40,25 @@ export const listKiosks = query(PaginationSchema, async (input: v.InferOutput<ty
     }
 
     if (locationId) {
-        const ids = Array.isArray(locationId) ? locationId : [locationId];
-        baseQuery = baseQuery.leftJoin(kioskLocation, eq(kiosk.id, kioskLocation.kioskId)) as any;
-        conditions.push(inArray(kioskLocation.locationId, ids));
+        const { include, exclude } = parseFilterValue(locationId);
+        if (include.length > 0) {
+            conditions.push(
+                exists(
+                    db.select({ id: sql`1` })
+                      .from(kioskLocation)
+                      .where(and(eq(kioskLocation.kioskId, kiosk.id), inArray(kioskLocation.locationId, include)))
+                )
+            );
+        }
+        if (exclude.length > 0) {
+            conditions.push(
+                not(exists(
+                    db.select({ id: sql`1` })
+                      .from(kioskLocation)
+                      .where(and(eq(kioskLocation.kioskId, kiosk.id), inArray(kioskLocation.locationId, exclude)))
+                ))
+            );
+        }
     }
 
     if (conditions.length > 0) {
@@ -91,18 +120,16 @@ export const listKiosks = query(PaginationSchema, async (input: v.InferOutput<ty
             const loc = kl.location;
             if (!loc) return null;
 
-            const employeeLocContact = loc.locationContacts.find((lc: any) => 
-                lc.contact.tags?.some((t: any) => t.tag.name === 'Employee')
-            ) || loc.locationContacts[0];
-
+            const contactId = loc.locationContacts?.[0]?.contactId || loc.locationContacts?.[0]?.contact?.id;
             let publicContactQrCodePath: string | null = null;
-            if (employeeLocContact?.contact?.id) {
-                publicContactQrCodePath = `/api/contacts/${employeeLocContact.contact.id}/qr.png`;
+            if (contactId) {
+                publicContactQrCodePath = `/api/contacts/${contactId}/qr.png`;
             }
 
             return {
                 id: loc.id,
                 name: loc.name,
+                contactId: contactId || null,
                 publicContactQrCodePath
             };
         }).filter(l => l !== null) as any[];
@@ -111,10 +138,10 @@ export const listKiosks = query(PaginationSchema, async (input: v.InferOutput<ty
 
         return {
             ...row,
-            createdAt: row.createdAt.toISOString(),
-            updatedAt: row.updatedAt.toISOString(),
-            startDate: row.startDate?.toISOString() || null,
-            endDate: row.endDate?.toISOString() || null,
+            createdAt: toSafeIsoString(row.createdAt) || new Date().toISOString(),
+            updatedAt: toSafeIsoString(row.updatedAt) || new Date().toISOString(),
+            startDate: toSafeIsoString(row.startDate),
+            endDate: toSafeIsoString(row.endDate),
             publicContactQrCodePath: primaryQrCode,
             locations
         };

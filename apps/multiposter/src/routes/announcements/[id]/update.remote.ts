@@ -1,14 +1,16 @@
-import { form } from '$app/server';
+import { form, requested } from '$app/server';
 import { db } from '@ac/db';
-import { announcement, announcementTag, announcementContact, tag, announcementLocation, campaign } from '@ac/db';
-import { updateAnnouncementSchema } from '$lib/validations/announcements';
-import { getAuthenticatedUser, ensureAccess } from '$lib/server/authorization';
-import { publishAnnouncementChange } from '$lib/server/realtime';
+import { announcement, announcementTag, announcementContact, announcementContactRole, tag, announcementLocation, campaign } from '@ac/db';
+import { updateAnnouncementSchema } from '#lib/validations/announcements.js';
+import { getAuthenticatedUser, ensureAccess } from '#lib/server/authorization.js';
+import { publishAnnouncementChange } from '#lib/server/realtime.js';
 import { listAnnouncements } from '../list.remote';
 import { readAnnouncement } from './read.remote';
 import { eq } from '@ac/db';
-import { syncService } from '$lib/server/sync/service';
-import { type Announcement } from '@ac/validations';
+import { syncService } from '#lib/server/sync/service.js';
+import { type Announcement, createDefaultCampaignContent, type CampaignContent } from '@ac/validations';
+import { invalidateAnnouncement } from '#lib/server/cache/index.js';
+
 
 
 /**
@@ -62,15 +64,31 @@ export const updateAnnouncement = form(updateAnnouncementSchema, async (input) =
             if (input.syncIds !== undefined) {
                 const syncIds = typeof input.syncIds === 'string' ? JSON.parse(input.syncIds) : input.syncIds;
                 if (updatedAnnouncement?.campaignId) {
+                    const [camp] = await tx.select().from(campaign).where(eq(campaign.id, updatedAnnouncement.campaignId));
+                    const content: CampaignContent = (camp?.content as any)?.version === 1
+                        ? (camp?.content as any)
+                        : createDefaultCampaignContent(syncIds);
+
+                    content.targets = {};
+                    for (const id of syncIds) {
+                        content.targets[id] = { enabled: true };
+                    }
+                    if (!content.items) content.items = {};
+                    if (!content.items[announcementId]) {
+                        content.items[announcementId] = { entityType: 'announcement', syncs: {} };
+                    }
+
                     await tx.update(campaign).set({
-                        content: { syncIds },
+                        content,
                         updatedAt: new Date()
                     }).where(eq(campaign.id, updatedAnnouncement.campaignId));
                 } else if (updatedAnnouncement) {
+                    const newContent = createDefaultCampaignContent(syncIds);
+                    newContent.items[announcementId] = { entityType: 'announcement', syncs: {} };
                     const [newCampaign] = await tx.insert(campaign).values({
                         userId: user.id,
-                        name: `Campaign for ${input.title}`,
-                        content: { syncIds }
+                        name: `Campaign for ${input.title || 'Announcement'}`,
+                        content: newContent
                     }).returning();
                     if (newCampaign) {
                         await tx.update(announcement).set({ campaignId: newCampaign.id }).where(eq(announcement.id, announcementId));
@@ -135,6 +153,29 @@ export const updateAnnouncement = form(updateAnnouncementSchema, async (input) =
                 }
             }
 
+            // Update Contact Roles if provided
+            if (input.contactRolesJson !== undefined) {
+                await tx.delete(announcementContactRole).where(eq(announcementContactRole.announcementId, announcementId));
+                if (input.contactRolesJson) {
+                    try {
+                        const rolesMap: Record<string, string[]> = JSON.parse(input.contactRolesJson);
+                        const roleEntries: { announcementId: string; contactId: string; roleId: string }[] = [];
+                        for (const [cId, roleIds] of Object.entries(rolesMap)) {
+                            if (Array.isArray(roleIds)) {
+                                for (const rId of roleIds) {
+                                    roleEntries.push({ announcementId, contactId: cId, roleId: rId });
+                                }
+                            }
+                        }
+                        if (roleEntries.length > 0) {
+                            await tx.insert(announcementContactRole).values(roleEntries);
+                        }
+                    } catch (err) {
+                        console.error('Failed to parse or update announcement contact roles:', err);
+                    }
+                }
+            }
+
             // Update Locations if provided
             if (input.locationIds !== undefined) {
                 let locationIds: string[] = [];
@@ -161,55 +202,19 @@ export const updateAnnouncement = form(updateAnnouncementSchema, async (input) =
         const { updatedAnnouncement, finalTags } = transactionResult as any;
 
         // Notify listeners
-        await publishAnnouncementChange('update', [announcementId]);
-
-        // Refresh caches - Fetch the full state inlined for "easier reasoning"
-        const fullAnnouncementData = await db.query.announcement.findFirst({
-            where: eq(announcement.id, announcementId),
-            with: {
-                locations: { with: { location: true } },
-                contacts: {
-                    with: {
-                        contact: {
-                            with: {
-                                emails: true,
-                                phones: true,
-                                tags: { with: { tag: true } }
-                            }
-                        }
-                    }
-                },
-                tags: { with: { tag: true } },
-                campaign: true,
-            }
+        await publishAnnouncementChange('update', [announcementId], {
+            id: user.id,
+            name: user.name || user.email,
+            email: user.email
         });
 
-        if (fullAnnouncementData) {
-            // Compute resolved contact (duplicated for self-containment)
-            const c = fullAnnouncementData.contacts.find(ec => ec.contact.tags.some((ct: any) => ct.tag.name === 'Employee'))?.contact || fullAnnouncementData.contacts[0]?.contact;
-            let resolvedContact = null;
-            if (c) {
-                resolvedContact = {
-                    name: c.displayName || `${c.givenName || ''} ${c.familyName || ''}`.trim(),
-                    email: c.emails.find((e: any) => e.primary)?.value || c.emails[0]?.value || '',
-                    phone: c.phones.find((p: any) => p.primary)?.value || c.phones[0]?.value || '',
-                    qrCodeDataUrl: c.qrCodePath?.includes('/api/') ? c.qrCodePath : `/api/contacts/${c.id}/qr.png`
-                };
-            }
-
-            const transformed = {
-                ...fullAnnouncementData,
-                createdAt: fullAnnouncementData.createdAt.toISOString(),
-                updatedAt: fullAnnouncementData.updatedAt.toISOString(),
-                tags: fullAnnouncementData.tags.map(t => ({ id: t.tag.id, name: t.tag.name })),
-                contactIds: fullAnnouncementData.contacts.map(c => c.contactId),
-                locationIds: fullAnnouncementData.locations.map(l => l.locationId),
-                locations: fullAnnouncementData.locations.map(l => l.location),
-                syncIds: (fullAnnouncementData.campaign?.content as any)?.syncIds || [],
-                resolvedContact,
-            } as Announcement;
-            readAnnouncement(announcementId).set(transformed);
-        }
+        // Refresh caches
+        await invalidateAnnouncement(announcementId);
+        try { await requested(readAnnouncement, 20).refreshAll(); } catch { /* ignore */ }
+        void readAnnouncement(announcementId).refresh();
+        try { await requested(listAnnouncements, 20).refreshAll(); } catch { /* ignore */ }
+        void listAnnouncements().refresh();
+        void listAnnouncements({}).refresh();
 
 
         // Trigger background sync to external providers

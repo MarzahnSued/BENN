@@ -1,27 +1,29 @@
 <script lang="ts">
     import { page } from "$app/state";
-    import * as m from "$lib/paraglide/messages";
+    import * as m from "#lib/paraglide/messages.js";
     import { goto } from "$app/navigation";
     import { readUser } from "./read.remote";
     import { updateUser } from "./update.remote";
     import { deleteUser } from "./delete.remote";
-    import { updateUserSchema } from "$lib/validations/users";
+    import { updateUserSchema } from "#lib/validations/users.js";
 
-    import { UserForm, EntityManager, ErrorSection, LoadingSection, AsyncButton, handleDelete } from "@ac/ui";
-    import Breadcrumb from "$lib/components/ui/Breadcrumb.svelte";
-    import { FEATURES } from "$lib/features";
+    import { onMount } from "svelte";
+    import { UserForm, EntityManager, ErrorSection, LoadingSection, AsyncButton, handleDelete, matchContactSearch, getLastListUrl, recordActiveItem } from "@ac/ui";
+    import Breadcrumb from "#lib/components/ui/Breadcrumb.svelte";
+    import { FEATURES } from "#lib/features.js";
 
     import { listContacts } from "../../contacts/list.remote";
     import { addAssociation, removeAssociation, fetchEntityContacts } from "../../contacts/associate.remote";
     import { createContact } from "../../contacts/new/create.remote";
     import { updateContact } from "../../contacts/[id]/update.remote";
-    import { createContactSchema, updateContactSchema } from "$lib/validations/contacts";
-    import { deleteContact } from "../../contacts/[id]/delete.remote";
-    import ContactForm from "$lib/components/contacts/ContactForm.svelte";
+    import { readContact } from "../../contacts/[id]/read.remote";
+    import { createContactSchema, updateContactSchema } from "#lib/validations/contacts.js";
+    import ContactForm from "#lib/components/contacts/ContactForm.svelte";
     import { User as UserIcon } from "@lucide/svelte";
-    import { parseRoles } from "$lib/authorization";
-    import { browser } from "$app/environment";
-    import { authClient } from "$lib/auth";
+    import { parseRoles } from "#lib/authorization.js";
+    import { browser } from '$app/env';
+    import { authClient } from "#lib/auth.js";
+    import { getContactFilterGroups } from "#lib/filters/index.js";
 
     const userId = $derived(page.params.id || "");
 
@@ -33,6 +35,12 @@
         }
     ];
 
+
+    onMount(() => {
+        if (userId) {
+            recordActiveItem("users", userId);
+        }
+    });
 
     let sessionPromise = $state(authClient.getSession());
 </script>
@@ -66,10 +74,10 @@
                                                 const confirmed = await handleDelete({
                                                     ids: [user.id],
                                                     deleteFn: async (ids: string[]) => deleteUser(ids),
-                                                    itemName: m.users(),
+                                                    itemName: m.user ? m.user() : "User",
                                                 });
                                                 if (confirmed) {
-                                                    goto("/users");
+                                                    goto(getLastListUrl("users", "/users"));
                                                 }
                                             }}
                                         >
@@ -84,16 +92,20 @@
                                     validationSchema={updateUserSchema}
                                     isUpdating={true}
                                     initialData={user}
-                                    {m}
-                                    {appConfigList}
-                                    canEditRoles={session?.data?.user ? parseRoles(session.data.user).includes("admin") : false}
-                                    onSuccess={() => goto("/users")}
-                                    onCancel={() => goto("/users")}
+                                    m={m}
+                                    appConfigList={appConfigList}
+                                    canEditRoles={session?.data?.user
+                                        ? parseRoles(session.data.user).includes("admin")
+                                        : false}
+                                    onSuccess={() => goto(getLastListUrl("users", "/users"))}
+                                    onCancel={() => goto(getLastListUrl("users", "/users"))}
                                 >
                                     {#snippet extraEntities(data: any)}
-                                        <EntityManager {m}
+                                        <EntityManager
+                                            m={m}
                                             title={m.feature_contacts_title()}
                                             icon={UserIcon}
+                                            filters={getContactFilterGroups(m)}
 
                                             type="user"
                                             entityId={data.id}
@@ -103,32 +115,12 @@
                                                 addAssociation({ ...p, contactId: p.itemId } as any)}
                                             removeAssociationRemote={async (p: any) =>
                                                 removeAssociation({ ...p, contactId: p.itemId } as any)}
-                                            deleteItemRemote={async (ids: string[]) => {
-                                                return await handleDelete({
-                                                    ids: ids,
-                                                    deleteFn: async (ids: string[]) => deleteContact(ids),
-                                                    itemName: m.feature_contacts_title(),
-                                                });
-                                            }}
                                             createRemote={createContact}
                                             createSchema={createContactSchema}
                                             updateRemote={updateContact}
                                             updateSchema={updateContactSchema}
-                                            getFormData={(c: any) => ({
-                                                contact: c,
-                                                emails: c.emails,
-                                                phones: c.phones,
-                                                addresses: c.addresses,
-                                                relations: c.relations,
-                                                tags: c.tags,
-                                            })}
-                                            searchPredicate={(c: any, q: string) => {
-                                                const name = (
-                                                    c.displayName ||
-                                                    `${c.givenName || ""} ${c.familyName || ""}`
-                                                ).toLowerCase();
-                                                return name.includes(q.toLowerCase());
-                                            }}
+                                            readItemRemote={readContact}
+                                            searchPredicate={matchContactSearch}
                                             loadingLabel={m.loading_item({ item: m.feature_contacts_title() })}
                                             noItemsFoundLabel={m.no_items_found({ item: m.feature_contacts_title() })}
                                             searchPlaceholder={m.search_placeholder({ item: m.feature_contacts_title() })}
@@ -148,7 +140,9 @@
                                         >
                                             {#snippet renderItemLabel(contact: any)}
                                                 {contact.displayName ||
-                                                    `${contact.givenName || ""} ${contact.familyName || ""}`}
+                                                    `${contact.givenName || ""} ${contact.familyName || ""}`.trim() ||
+                                                    contact.company ||
+                                                    m.unnamed_contact()}
                                             {/snippet}
                                             {#snippet renderForm(props: any)}
                                                 <ContactForm

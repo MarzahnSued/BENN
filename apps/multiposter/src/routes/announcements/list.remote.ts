@@ -1,33 +1,39 @@
 import { query } from '$app/server';
 import { db } from '@ac/db';
-import { announcement, campaign, announcementLocation, announcementTag, tag, announcementResource, resource } from '@ac/db';
-import { eq, desc, inArray, notInArray, and, or, ilike, sql, exists } from '@ac/db';
-import { getAuthenticatedUser, ensureAccess } from '$lib/server/authorization';
-import type { Announcement as DbAnnouncement } from '@ac/db';
-import { announcementPaginationSchema as PaginationSchema, type Announcement, type PaginatedResult } from '@ac/validations';
+import { announcement, announcementLocation, announcementTag, tag, announcementResource, resource, locationContact } from '@ac/db';
+import { eq, inArray, notInArray, and, or, not, ilike, sql, exists } from '@ac/db';
+import { getOptionalUser, hasAccess } from '#lib/server/authorization.js';
+import { announcementPaginationSchema as PaginationSchema, parseFilterValue, type Announcement, type PaginatedResult } from '@ac/validations';
 import type * as v from 'valibot';
+import { resolveAnnouncementContactSync, isEmployeeContact, sortContactsByPriority } from '#lib/server/contact-resolution.js';
+import { cached, getNamespaceVersion, CACHE_NAMESPACES, cacheKeys, hashParams } from '#lib/server/cache/index.js';
+import { sanitizePublicAnnouncement } from '#lib/server/public-sanitization.js';
 
 /**
- * List all announcements for the authenticated user
+ * List all announcements
  */
 export const listAnnouncements = query(PaginationSchema, async (input: v.InferOutput<typeof PaginationSchema>): Promise<PaginatedResult<Announcement>> => {
-    let hasAccess = false;
-	try {
-		const user = getAuthenticatedUser();
-		ensureAccess(user, 'announcements');
-		hasAccess = true;
-	} catch (e) {
-		// unauthorized can only see public announcements
-	}
+    const user = getOptionalUser();
+    const isAuthorized = Boolean(
+        user && (
+            hasAccess(user, 'announcements') ||
+            hasAccess(user, 'kiosks') ||
+            hasAccess(user, 'campaigns')
+        )
+    );
 
-    const { page = 1, limit = 50, search = '', locationId, sortField = 'updatedAt', sortOrder = 'desc', excludedAnnouncementIds, includedAnnouncementIds, excludedTags, includedTags } = input || {};
+    const version = await getNamespaceVersion(CACHE_NAMESPACES.ANNOUNCEMENTS);
+    const key = cacheKeys.announcementsList(version, hashParams(input), isAuthorized ? 'auth' : 'public');
+
+    return cached(key, 300, async () => {
+    const { page = 1, limit = 50, search = '', locationId, tagId, sortField = 'updatedAt', sortOrder = 'desc', excludeNonPublic, excludedAnnouncementIds, includedAnnouncementIds, excludedTags, includedTags } = input || {};
     const offset = (page - 1) * limit;
 
     let baseQuery = db.select({ id: announcement.id }).from(announcement).$dynamic();
     
     const conditions: any[] = [];
     
-    if (!hasAccess) {
+    if (!isAuthorized) {
 		conditions.push(eq(announcement.isPublic, true));
 	}
 
@@ -36,22 +42,61 @@ export const listAnnouncements = query(PaginationSchema, async (input: v.InferOu
     }
 
     if (locationId) {
-        const ids = Array.isArray(locationId) ? locationId : [locationId];
-        if (ids.length > 0) {
+        const { include, exclude } = parseFilterValue(locationId);
+        if (include.length > 0) {
             conditions.push(
                 or(
                     exists(
                         db.select({ id: sql`1` })
                         .from(announcementLocation)
-                        .where(and(eq(announcementLocation.announcementId, announcement.id), inArray(announcementLocation.locationId, ids)))
+                        .where(and(eq(announcementLocation.announcementId, announcement.id), inArray(announcementLocation.locationId, include)))
                     ),
                     exists(
                         db.select({ id: sql`1` })
                         .from(announcementResource)
                         .innerJoin(resource, eq(announcementResource.resourceId, resource.id))
-                        .where(and(eq(announcementResource.announcementId, announcement.id), inArray(resource.locationId, ids)))
+                        .where(and(eq(announcementResource.announcementId, announcement.id), inArray(resource.locationId, include)))
                     )
                 )
+            );
+        }
+        if (exclude.length > 0) {
+            conditions.push(
+                and(
+                    not(exists(
+                        db.select({ id: sql`1` })
+                        .from(announcementLocation)
+                        .where(and(eq(announcementLocation.announcementId, announcement.id), inArray(announcementLocation.locationId, exclude)))
+                    )),
+                    not(exists(
+                        db.select({ id: sql`1` })
+                        .from(announcementResource)
+                        .innerJoin(resource, eq(announcementResource.resourceId, resource.id))
+                        .where(and(eq(announcementResource.announcementId, announcement.id), inArray(resource.locationId, exclude)))
+                    ))
+                )
+            );
+        }
+    }
+
+    if (tagId) {
+        const { include, exclude } = parseFilterValue(tagId);
+        if (include.length > 0) {
+            conditions.push(
+                exists(
+                    db.select({ id: sql`1` })
+                    .from(announcementTag)
+                    .where(and(eq(announcementTag.announcementId, announcement.id), inArray(announcementTag.tagId, include)))
+                )
+            );
+        }
+        if (exclude.length > 0) {
+            conditions.push(
+                not(exists(
+                    db.select({ id: sql`1` })
+                    .from(announcementTag)
+                    .where(and(eq(announcementTag.announcementId, announcement.id), inArray(announcementTag.tagId, exclude)))
+                ))
             );
         }
     }
@@ -59,12 +104,19 @@ export const listAnnouncements = query(PaginationSchema, async (input: v.InferOu
     // Advanced Kiosk filters
     const conditionalFilters = [];
 
+    if (excludeNonPublic) {
+        conditionalFilters.push(eq(announcement.isPublic, true));
+    }
+
     if (excludedTags && excludedTags.length > 0) {
 		conditionalFilters.push(
 			sql`NOT EXISTS (
 				SELECT 1 FROM ${announcementTag} at
 				JOIN ${tag} t ON at.tag_id = t.id
-				WHERE at.announcement_id = ${announcement.id} AND t.name IN (${sql.join(excludedTags.map(t => sql`${t}`), sql`, `)})
+				WHERE at.announcement_id = ${announcement.id} AND (
+					t.name IN (${sql.join(excludedTags.map(t => sql`${t}`), sql`, `)})
+					OR t.id::text IN (${sql.join(excludedTags.map(t => sql`${t}`), sql`, `)})
+				)
 			)`
 		);
 	}
@@ -74,7 +126,10 @@ export const listAnnouncements = query(PaginationSchema, async (input: v.InferOu
 			sql`EXISTS (
 				SELECT 1 FROM ${announcementTag} at
 				JOIN ${tag} t ON at.tag_id = t.id
-				WHERE at.announcement_id = ${announcement.id} AND t.name IN (${sql.join(includedTags.map(t => sql`${t}`), sql`, `)})
+				WHERE at.announcement_id = ${announcement.id} AND (
+					t.name IN (${sql.join(includedTags.map(t => sql`${t}`), sql`, `)})
+					OR t.id::text IN (${sql.join(includedTags.map(t => sql`${t}`), sql`, `)})
+				)
 			)`
 		);
 	}
@@ -85,12 +140,12 @@ export const listAnnouncements = query(PaginationSchema, async (input: v.InferOu
 
 	if (includedAnnouncementIds && includedAnnouncementIds.length > 0) {
 		const explicitInclusion = inArray(announcement.id, includedAnnouncementIds);
-		if (conditionalFilters.length > 0 || conditions.length > (hasAccess ? 0 : 1)) {
+		if (conditionalFilters.length > 0 || conditions.length > (!isAuthorized ? 1 : 0)) {
 			const standardFilters = and(...conditions, ...conditionalFilters);
 			conditions.length = 0;
 			conditions.push(or(standardFilters, explicitInclusion));
 			
-			if (!hasAccess) {
+			if (!isAuthorized) {
 				conditions.push(eq(announcement.isPublic, true));
 			}
 		} else {
@@ -136,17 +191,126 @@ export const listAnnouncements = query(PaginationSchema, async (input: v.InferOu
                 with: {
                     tag: true
                 }
+            },
+            locations: {
+                with: {
+                    location: true
+                }
+            },
+            contactRoles: {
+                with: {
+                    role: true
+                }
+            },
+            contacts: {
+                with: {
+                    contact: {
+                        with: {
+                            emails: true,
+                            phones: true,
+                            tags: {
+                                with: {
+                                    tag: true
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     });
 
-    const data = rawResults.map((row) => ({
-        ...row,
-        createdAt: row.createdAt.toISOString(),
-        updatedAt: row.updatedAt.toISOString(),
-        tags: row.tags?.map((t: any) => t.tag) || [],
-    }));
+    const neededLocationIds = new Set<string>();
+    for (const a of rawResults) {
+        if (!a.contacts || a.contacts.length === 0) {
+            for (const l of a.locations || []) {
+                if (!isAuthorized && l.location && !l.location.isPublic) continue;
+                if (l.location?.id) neededLocationIds.add(l.location.id);
+            }
+        }
+    }
+
+    const locationContactsMap = new Map<string, any[]>();
+    if (neededLocationIds.size > 0) {
+        const locContactsData = await db.query.locationContact.findMany({
+            where: inArray(locationContact.locationId, Array.from(neededLocationIds)),
+            with: {
+                contact: {
+                    with: {
+                        emails: true,
+                        phones: true,
+                        tags: {
+                            with: {
+                                tag: true
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        for (const lc of locContactsData) {
+            const list = locationContactsMap.get(lc.locationId) || [];
+            list.push(lc);
+            locationContactsMap.set(lc.locationId, list);
+        }
+    }
+
+    let data = rawResults.map((row) => {
+        const locations = (row.locations?.map((l: any) => l.location).filter(Boolean) || []).map((loc: any) => ({
+            ...loc,
+            locationContacts: locationContactsMap.get(loc.id) || []
+        }));
+
+        const contactRolesMap = new Map<string, { id: string; name: string; color: string }[]>();
+        for (const cr of ((row as any).contactRoles || [])) {
+            const list = contactRolesMap.get(cr.contactId) || [];
+            if (cr.role) {
+                list.push({ id: cr.role.id, name: cr.role.name, color: cr.role.color });
+            }
+            contactRolesMap.set(cr.contactId, list);
+        }
+
+        const contactsWithRoles = (row.contacts || []).map((c: any) => {
+            const cObj = c.contact || c;
+            return {
+                ...cObj,
+                roles: contactRolesMap.get(cObj.id) || [],
+            };
+        });
+
+        const sortedContacts = sortContactsByPriority(contactsWithRoles);
+
+        const resolvedContact = resolveAnnouncementContactSync({
+            ...row,
+            contacts: sortedContacts,
+            locations
+        }, {
+            filterWorkOnly: !isAuthorized,
+            publicOnly: !isAuthorized,
+            includeNonPublic: isAuthorized,
+            fallbackToLocation: true,
+            fallbackToFirst: true
+        });
+
+        return {
+            ...row,
+            contacts: sortedContacts,
+            createdAt: row.createdAt.toISOString(),
+            updatedAt: row.updatedAt.toISOString(),
+            tags: (row.tags?.map((t: any) => t.tag) || []).filter((tagItem: any) => tagItem && (isAuthorized || tagItem.visibility === 'external')),
+            locations,
+            locationIds: locations.map((l: any) => l.id),
+            contactIds: row.contacts?.map((c: any) => c.contactId) || [],
+            resolvedContact,
+        };
+    });
+
+    if (!isAuthorized) {
+        data = data
+            .map((item) => sanitizePublicAnnouncement(item))
+            .filter((item): item is NonNullable<typeof item> => item !== null);
+    }
 
     return { data: data as any, total };
+    });
 });
-

@@ -27,9 +27,7 @@ export const session = pgTable("session", {
         .notNull(),
     ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
-    userId: text("user_id")
-        .notNull()
-        .references(() => user.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
 }, (table) => [
     index("session_user_id_idx").on(table.userId),
 ]);
@@ -38,9 +36,7 @@ export const account = pgTable("account", {
     id: text("id").primaryKey(),
     accountId: text("account_id").notNull(),
     providerId: text("provider_id").notNull(),
-    userId: text("user_id")
-        .notNull()
-        .references(() => user.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
     accessToken: text("access_token"),
     refreshToken: text("refresh_token"),
     idToken: text("id_token"),
@@ -52,8 +48,10 @@ export const account = pgTable("account", {
     updatedAt: timestamp("updated_at")
         .$onUpdate(() => new Date())
         .notNull(),
+    issuer: text("issuer"),
 }, (table) => [
     index("account_user_provider_id_idx").on(table.userId, table.providerId),
+    index("account_issuer_account_id_idx").on(table.issuer, table.accountId),
 ]);
 
 export const verification = pgTable("verification", {

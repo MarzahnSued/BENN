@@ -1,18 +1,19 @@
 <script lang="ts">
     import { untrack } from "svelte";
-    import AsyncButton from "$lib/components/ui/AsyncButton.svelte";
-    import * as m from "$lib/paraglide/messages";
+    import AsyncButton from "#lib/components/ui/AsyncButton.svelte";
+    import * as m from "#lib/paraglide/messages.js";
     import { toast } from "svelte-sonner";
-    import { Button } from "$lib/components/ui/button";
+    import { Button } from "#lib/components/ui/button/index.js";
     import { goto } from "$app/navigation";
     import type { createResource } from "../../../routes/resources/new/create.remote";
     import type { updateResource } from "../../../routes/resources/[id]/update.remote";
-    import type { AllocationCalendar } from "$lib/validations/resources";
-    import ContactForm from "$lib/components/contacts/ContactForm.svelte";
-    import { EntityManager, LocationForm, handleDelete, translateIssue } from "@ac/ui";
+    import type { AllocationCalendar } from "#lib/validations/resources.js";
+    import ContactForm from "#lib/components/contacts/ContactForm.svelte";
+    import { EntityManager, LocationForm, translateIssue, matchContactSearch, getLastListUrl, useFormValidationFeedback } from "@ac/ui";
     import { listLocations } from "../../../routes/locations/list.remote";
-    import { deleteLocation } from "../../../routes/locations/[id]/delete.remote";
+    import { readLocation } from "../../../routes/locations/[id]/read.remote";
     import { listContacts } from "../../../routes/contacts/list.remote";
+    import { readContact } from "../../../routes/contacts/[id]/read.remote";
     import {
         fetchEntityContacts,
         addAssociation,
@@ -20,7 +21,6 @@
     } from "../../../routes/contacts/associate.remote";
     import { createContact } from "../../../routes/contacts/new/create.remote";
     import { updateContact } from "../../../routes/contacts/[id]/update.remote";
-    import { deleteContact } from "../../../routes/contacts/[id]/delete.remote";
     import {
         createLocationSchema,
         updateLocationSchema,
@@ -29,7 +29,7 @@
         type Location,
         type Contact,
     } from "@ac/validations";
-    import { User, MapPin } from "@lucide/svelte";
+    import { User, MapPin, RefreshCw } from "@lucide/svelte";
 
     import {
         addLocationAssociation,
@@ -38,6 +38,8 @@
     } from "../../../routes/locations/associate.remote";
     import { createLocation } from "../../../routes/locations/new/create.remote";
     import { updateLocation } from "../../../routes/locations/[id]/update.remote";
+    import { listMsTenantResources } from "../../../routes/resources/list-ms-tenant-resources.remote";
+    import { getLocationFilterGroups, getContactFilterGroups } from "#lib/filters/index.js";
 
     let {
         remoteFunction,
@@ -62,16 +64,12 @@
     // svelte-ignore state_referenced_locally
     const rf = (remoteFunction as any).preflight(validationSchema);
 
-    let prevIssuesLength = $state(0);
-    $effect(() => {
-        const issues = (rf as any).allIssues?.() ?? [];
-        if (issues.length > 0 && prevIssuesLength === 0) {
-            toast.error(m.please_fix_validation());
-        }
-        prevIssuesLength = issues.length;
+    const feedback = useFormValidationFeedback(() => rf, {
+        message: () => m.please_fix_validation(),
     });
 
     // Allocation calendars management
+    let resourceType = $state<string>(untrack(() => initialData?.type || "room"));
     let allocationCalendars = $state<AllocationCalendar[]>(untrack(() => initialData?.allocationCalendars || []));
     let newProvider = $state("google-calendar");
     let newCalendarId = $state("");
@@ -81,6 +79,67 @@
     // Sync state from props
     let selectedContactIds = $state<string[]>(untrack(() => initialData?.contactIds || []));
     let selectedLocationIds = $state<string[]>(untrack(() => initialData?.locationIds || []));
+
+    let msResourcesState = $state<{
+        loading: boolean;
+        data: Array<{ id: string; displayName: string; emailAddress: string; type: "room" | "equipment" }>;
+        success?: boolean;
+        configured?: boolean;
+        error?: string;
+        message?: string;
+    }>({ loading: false, data: [] });
+
+    let prevFetchKey = $state<string>("");
+
+    async function loadMsResources(force = false) {
+        if (newProvider !== "microsoft-calendar") return;
+        const fetchKey = `${newProvider}:${resourceType}`;
+        if (!force && prevFetchKey === fetchKey) return;
+        prevFetchKey = fetchKey;
+        msResourcesState = { loading: true, data: [] };
+
+        try {
+            const res = await listMsTenantResources({ type: resourceType });
+            if (prevFetchKey !== fetchKey && !force) return;
+            msResourcesState = {
+                loading: false,
+                data: res?.data || [],
+                success: res?.success,
+                configured: res?.configured,
+                error: res?.error,
+                message: res?.message,
+            };
+
+            if (res?.success === false && res?.error) {
+                toast.error(res.error);
+            } else if (res?.configured === false && res?.message) {
+                toast.warning(res.message);
+            } else if (res?.success && (!res?.data || res.data.length === 0)) {
+                toast.info(m.no_ms_resources_found());
+            } else if (force) {
+                toast.success(m.ms_refresh_tenant ? m.ms_refresh_tenant() : "Refreshed from Microsoft 365");
+            }
+        } catch (err: any) {
+            if (prevFetchKey !== fetchKey && !force) return;
+            const errorMsg = err?.message || m.something_went_wrong();
+            msResourcesState = {
+                loading: false,
+                data: [],
+                success: false,
+                error: errorMsg,
+            };
+            toast.error(errorMsg);
+        }
+    }
+
+    $effect(() => {
+        if (newProvider === "microsoft-calendar") {
+            void loadMsResources();
+        } else {
+            prevFetchKey = "";
+        }
+    });
+
     function addAllocationCalendar() {
         if (newCalendarId.trim()) {
             allocationCalendars = [
@@ -113,10 +172,13 @@
                     return;
                 }
                 toast.success(m.successfully_saved());
+                if (isUpdating) {
+                    toast.info(m.resource_config_updated_resyncing());
+                }
                 if (onSuccess) {
                     onSuccess(result);
                 } else {
-                    await goto("/resources");
+                    await goto(getLastListUrl("resources", "/resources"));
                 }
             } catch (error: unknown) {
                 const err = error as { message?: string };
@@ -136,7 +198,7 @@
                 ? 'border-red-500'
                 : 'border-gray-300'}"
             placeholder={m.enter_location_name()}
-            onblur={() => rf.validate()}
+            onblur={() => { void rf.validate().catch(() => {}); }}
         />
         {#each rf.fields.name.issues() ?? [] as issue}
             <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
@@ -144,15 +206,19 @@
     </label>
 
     <label class="block">
-        <span class="text-sm font-medium text-gray-700 mb-2">{m.direction()}</span>
-        <input
-            {...rf.fields.type.as("text", initialData?.type ?? "")}
+        <span class="text-sm font-medium text-gray-700 mb-2">{m.resource_type()}</span>
+        <select
+            {...rf.fields.type.as("select", resourceType)}
+            bind:value={resourceType}
             class="mt-2 w-full px-4 py-2 border rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 {(rf.fields.type.issues() ?? []).length > 0
                 ? 'border-red-500'
                 : 'border-gray-300'}"
-            placeholder={m.resource_type_placeholder()}
-            onblur={() => rf.validate()}
-        />
+            onchange={() => { void rf.validate().catch(() => {}); }}
+            onblur={() => { void rf.validate().catch(() => {}); }}
+        >
+            <option value="room">{m.room()}</option>
+            <option value="equipment">{m.equipment()}</option>
+        </select>
         {#each rf.fields.type.issues() ?? [] as issue}
             <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
         {/each}
@@ -166,7 +232,7 @@
                 ? 'border-red-500'
                 : 'border-gray-300'}"
             placeholder={m.enter_inventory_number()}
-            onblur={() => rf.validate()}
+            onblur={() => { void rf.validate().catch(() => {}); }}
         />
         {#each rf.fields.inventoryNumber.issues() ?? [] as issue}
             <p class="mt-1 text-sm text-red-600">{translateIssue(issue.message, m)}</p>
@@ -206,6 +272,7 @@
                 type="resource"
                 entityId={isUpdating ? initialData?.id : null}
                 initialItems={initialData?.locationIds ? locations.filter(l => initialData.locationIds.includes(l.id)) : []}
+                filters={getLocationFilterGroups(m)}
                 onchange={(ids: any) => (selectedLocationIds = ids)}
                 listItemsRemote={listLocations as any}
                 fetchAssociationsRemote={fetchEntityLocations as any}
@@ -213,18 +280,11 @@
                     addLocationAssociation({ ...p, locationId: p.itemId } as any)}
                 removeAssociationRemote={async (p: any) =>
                     removeLocationAssociation({ ...p, locationId: p.itemId } as any)}
-                deleteItemRemote={async (ids: string[]) => {
-                    return await handleDelete({
-                        ids,
-                        deleteFn: deleteLocation,
-                        itemName: m.location_label(),
-                    });
-                }}
                 createRemote={createLocation}
                 createSchema={createLocationSchema}
                 updateRemote={updateLocation}
                 updateSchema={updateLocationSchema}
-                getFormData={(l: any) => l}
+                readItemRemote={readLocation}
                 searchPredicate={(l: any, q: string) => {
                     return l.name.toLowerCase().includes(q.toLowerCase()) || 
                            (l.roomId?.toLowerCase().includes(q.toLowerCase()) ?? false);
@@ -393,33 +453,106 @@
             </div>
         {/if}
 
-        <div class="flex gap-2">
-            <select
-                bind:value={newProvider}
-                class="px-3 py-2 border rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            >
-                <option value="google-calendar">{m.google_calendar()}</option>
-                <option value="microsoft-calendar">{m.microsoft_calendar()}</option>
-            </select>
-            <input
-                type="text"
-                bind:value={newCalendarId}
-                placeholder={m.calendar_id()}
-                class="flex-1 px-4 py-2 border rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                onkeydown={(e) => {
-                    if (e.key === "Enter") {
-                        e.preventDefault();
-                        addAllocationCalendar();
-                    }
-                }}
-            />
-            <button
-                type="button"
-                onclick={addAllocationCalendar}
-                class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
-            >
-                {m.add()}
-            </button>
+        <div class="flex flex-col gap-2">
+            <div class="flex gap-2">
+                <select
+                    bind:value={newProvider}
+                    class="px-3 py-2 border rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                >
+                    <option value="google-calendar">{m.google_calendar()}</option>
+                    <option value="microsoft-calendar">{m.microsoft_calendar()}</option>
+                </select>
+
+                {#if newProvider === "microsoft-calendar"}
+                    {#if msResourcesState.loading}
+                        <div class="flex items-center gap-1.5 text-xs text-gray-500 self-center">
+                            <RefreshCw class="h-3.5 w-3.5 animate-spin text-blue-600" />
+                            <span>{m.loading_ms_resources()}</span>
+                        </div>
+                    {:else if msResourcesState.success === false}
+                        <div class="text-xs text-red-600 bg-red-50 dark:bg-red-950/30 p-2 rounded border border-red-200 dark:border-red-900 flex-1 flex items-center justify-between gap-1.5">
+                            <span>{msResourcesState.error || m.something_went_wrong()}</span>
+                            <button
+                                type="button"
+                                title={m.ms_refresh_tenant ? m.ms_refresh_tenant() : "Refresh from Microsoft 365"}
+                                onclick={() => void loadMsResources(true)}
+                                class="p-1 rounded hover:bg-red-100 text-red-700 shrink-0"
+                            >
+                                <RefreshCw class="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+                    {:else if msResourcesState.configured === false}
+                        <div class="text-xs text-amber-700 bg-amber-50 dark:bg-amber-950/30 p-2 rounded border border-amber-200 dark:border-amber-900 flex-1 flex items-center gap-1.5">
+                            <span>{msResourcesState.message}</span>
+                        </div>
+                    {:else if msResourcesState.data && msResourcesState.data.length > 0}
+                        <div class="flex-1 flex items-center gap-1.5">
+                            <select
+                                class="flex-1 px-3 py-2 border rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                                onchange={(e) => {
+                                    const val = (e.target as HTMLSelectElement).value;
+                                    if (val) newCalendarId = val;
+                                }}
+                            >
+                                <option value="">-- {m.select_ms_tenant_resource()} --</option>
+                                {#each msResourcesState.data as tenantItem}
+                                    <option value={tenantItem.emailAddress || tenantItem.id}>
+                                        {tenantItem.displayName} ({tenantItem.emailAddress || tenantItem.id})
+                                    </option>
+                                {/each}
+                            </select>
+                            <button
+                                type="button"
+                                title={m.ms_refresh_tenant ? m.ms_refresh_tenant() : "Refresh from Microsoft 365"}
+                                onclick={() => void loadMsResources(true)}
+                                class="p-2 border border-gray-300 rounded-md bg-white hover:bg-gray-100 text-gray-600 shrink-0"
+                            >
+                                <RefreshCw class="h-4 w-4" />
+                            </button>
+                        </div>
+                    {:else}
+                        <div class="text-xs text-amber-700 bg-amber-50 dark:bg-amber-950/30 p-2 rounded border border-amber-200 dark:border-amber-900 flex-1 flex items-center justify-between gap-1.5">
+                            <span>{m.no_ms_resources_found()}</span>
+                            <button
+                                type="button"
+                                title={m.ms_refresh_tenant ? m.ms_refresh_tenant() : "Refresh from Microsoft 365"}
+                                onclick={() => void loadMsResources(true)}
+                                class="p-1 rounded hover:bg-amber-100 text-amber-800 shrink-0"
+                            >
+                                <RefreshCw class="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+                    {/if}
+                {/if}
+            </div>
+
+            {#if newProvider === "microsoft-calendar"}
+                <p class="text-xs text-gray-500 italic">
+                    {m.ms_new_room_propagation_hint ? m.ms_new_room_propagation_hint() : "Newly created room mailboxes in Microsoft 365 can take several hours to propagate to the Places directory. You can also directly type or paste the room email address into the Calendar ID field below."}
+                </p>
+            {/if}
+
+            <div class="flex gap-2">
+                <input
+                    type="text"
+                    bind:value={newCalendarId}
+                    placeholder={m.calendar_id()}
+                    class="flex-1 px-4 py-2 border rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    onkeydown={(e) => {
+                        if (e.key === "Enter") {
+                            e.preventDefault();
+                            addAllocationCalendar();
+                        }
+                    }}
+                />
+                <button
+                    type="button"
+                    onclick={addAllocationCalendar}
+                    class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
+                >
+                    {m.add()}
+                </button>
+            </div>
         </div>
 
         <input
@@ -443,6 +576,7 @@
                 type="resource"
                 mode="embedded"
                 entityId={isUpdating ? initialData?.id : null}
+                filters={getContactFilterGroups(m)}
                 onchange={(ids: any) => (selectedContactIds = ids)}
                 listItemsRemote={listContacts as any}
                 fetchAssociationsRemote={fetchEntityContacts as any}
@@ -450,32 +584,12 @@
                     addAssociation({ ...p, contactId: p.itemId } as any)}
                 removeAssociationRemote={async (p: any) =>
                     removeAssociation({ ...p, contactId: p.itemId } as any)}
-                deleteItemRemote={async (ids: string[]) => {
-                    return await handleDelete({
-                        ids,
-                        deleteFn: deleteContact,
-                        itemName: m.feature_contacts_title(),
-                    });
-                }}
                 createRemote={createContact}
                 createSchema={createContactSchema}
                 updateRemote={updateContact}
                 updateSchema={updateContactSchema}
-                getFormData={(c: Contact) => ({
-                    contact: c,
-                    emails: c.emails,
-                    phones: c.phones,
-                    addresses: c.addresses,
-                    relations: c.relations,
-                    tags: c.tags,
-                })}
-                searchPredicate={(c: Contact, q: string) => {
-                    const name = (
-                        c.displayName ||
-                        `${c.givenName || ""} ${c.familyName || ""}`
-                    ).toLowerCase();
-                    return name.includes(q.toLowerCase());
-                }}
+                readItemRemote={readContact}
+                searchPredicate={matchContactSearch}
                 loadingLabel={m.loading_item({ item: m.feature_contacts_title() })}
                 noItemsLabel={m.no_items_associated_label({ item: m.feature_contacts_title() })}
                 noItemsFoundLabel={m.no_items_found({ item: m.feature_contacts_title() })}
@@ -495,7 +609,9 @@
             >
                 {#snippet renderItemLabel(contact: any)}
                     {contact.displayName ||
-                        `${contact.givenName || ""} ${contact.familyName || ""}`}
+                        `${contact.givenName || ""} ${contact.familyName || ""}`.trim() ||
+                        contact.company ||
+                        m.unnamed_contact()}
                 {/snippet}
                 {#snippet renderForm({
                     remoteFunction: rf,
@@ -539,7 +655,7 @@
                 {m.cancel()}
             </Button>
         {:else}
-            <Button variant="secondary" href="/resources" size="default">
+            <Button variant="secondary" href={getLastListUrl("resources", "/resources")} size="default">
                 {m.cancel()}
             </Button>
         {/if}

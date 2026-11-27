@@ -8,10 +8,11 @@ import type {
 import { db } from '@ac/db';
 import { user, eventResource } from '@ac/db';
 import { eq } from '@ac/db';
-import { resolveEventContact } from '$lib/server/contact-resolution';
+import { resolveEventContact } from '#lib/server/contact-resolution.js';
 import { parsePricing } from '../utils/pricing';
-import { env } from '$env/dynamic/private';
 import { htmlToPlainText } from '../utils/html';
+import { formatProviderDescription } from '../utils/signup';
+import { isSeriesItem } from '#lib/utils/event-series.js';
 
 /**
  * Berlin.de Main Calendar sync provider implementation
@@ -23,7 +24,36 @@ export class BerlinDeMainCalendarProvider implements SyncProvider {
 	readonly supportsWebhooks = false;
 	readonly supportedDirections: SyncDirection[] = ['push'];
 	readonly supportedEntityTypes: ('event' | 'announcement')[] = ['event'];
+	readonly supportsNativeRecurrence = false;
+	readonly defaultLanguage = 'de';
+	readonly supportsNativeSignUp = false;
 
+	shouldSyncEvent(event: any): boolean {
+		if (event.status === 'cancelled') return false;
+		if (event.status === 'tentative' || !event.isPublic) return false;
+
+		// Berlin.de restriction: recurring event series must never be synced due to the approval system
+		if (isSeriesItem(event)) {
+			return false;
+		}
+
+		// Berlin.de restriction: dates in the past or > 365 days in the future are not allowed
+		if (event.startDateTime) {
+			const start = new Date(event.startDateTime);
+			const now = new Date();
+			const end = event.endDateTime ? new Date(event.endDateTime) : start;
+			if (end.getTime() < now.getTime()) {
+				return false;
+			}
+
+			const maxFuture = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
+			if (start.getTime() > maxFuture.getTime()) {
+				return false;
+			}
+		}
+
+		return true;
+	}
 
 	private config?: SyncConfig;
 	private formUrl = 'https://www.berlin.de/tickets/6226271-2789889-datenerfassung.html';
@@ -142,8 +172,14 @@ export class BerlinDeMainCalendarProvider implements SyncProvider {
 
 		// Map basic fields
 		formData[this.fieldMappings.titel] = event.summary;
-		if (event.description) {
-			formData[this.fieldMappings.beschreibung] = htmlToPlainText(event.description);
+		const formattedDescription = formatProviderDescription(event, {
+			supportsHtml: false,
+			defaultLanguage: this.defaultLanguage,
+			configLanguage: this.config?.settings?.preferredLanguage,
+			skipSignUpPrompt: this.supportsNativeSignUp
+		});
+		if (formattedDescription) {
+			formData[this.fieldMappings.beschreibung] = htmlToPlainText(formattedDescription);
 		}
 		if (event.location) {
 			formData[this.fieldMappings.veranstaltungsort] = event.location;
@@ -195,8 +231,8 @@ export class BerlinDeMainCalendarProvider implements SyncProvider {
 			formData[this.fieldMappings.eintrittspreis] = isFree ? 'Gratis' : priceValue;
 		}
 
-		// Contact info resolution using shared algorithm
-		const resolvedContact = await resolveEventContact(event);
+		// Contact info resolution using shared algorithm (public work contacts only)
+		const resolvedContact = await resolveEventContact(event, { filterWorkOnly: true, publicOnly: true });
 
 		if (resolvedContact) {
 			formData[this.fieldMappings.name] = resolvedContact.name;

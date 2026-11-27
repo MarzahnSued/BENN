@@ -5,6 +5,9 @@ import {
 import { getRequestEvent } from '$app/server';
 import QRCode from 'qrcode';
 import ICAL from 'ical.js';
+import { resolveEventIdForAssociations } from '#lib/server/events/exceptions.js';
+import { sortContactsByPriority } from './contact-resolution.js';
+
 
 /**
  * Backend logic for managing contacts and their associations.
@@ -213,19 +216,74 @@ export async function getEntityContacts(type: string, entityId: string, includeS
         contact: true
     };
 
+    let targetEntityId = entityId;
+    if (type === 'event' && entityId.includes('_inst_')) {
+        targetEntityId = await resolveEventIdForAssociations(entityId, { materializeIfVirtual: false });
+    }
+
+    const entityRolesMap = new Map<string, { id: string; name: string; color: string }[]>();
+    if (type === 'event') {
+        const rolesData = await db.query.eventContactRole.findMany({
+            where: (t: any, { eq }: any) => eq(t.eventId, targetEntityId),
+            with: {
+                role: true
+            }
+        });
+        for (const r of rolesData) {
+            const list = entityRolesMap.get(r.contactId) || [];
+            if (r.role) {
+                list.push({ id: r.role.id, name: r.role.name, color: r.role.color });
+            }
+            entityRolesMap.set(r.contactId, list);
+        }
+    } else if (type === 'announcement') {
+        const rolesData = await db.query.announcementContactRole.findMany({
+            where: (t: any, { eq }: any) => eq(t.announcementId, targetEntityId),
+            with: {
+                role: true
+            }
+        });
+        for (const r of rolesData) {
+            const list = entityRolesMap.get(r.contactId) || [];
+            if (r.role) {
+                list.push({ id: r.role.id, name: r.role.name, color: r.role.color });
+            }
+            entityRolesMap.set(r.contactId, list);
+        }
+    } else if (type === 'location') {
+        const rolesData = await db.query.locationContactRole.findMany({
+            where: (t: any, { eq }: any) => eq(t.locationId, targetEntityId),
+            with: {
+                role: true
+            }
+        });
+        for (const r of rolesData) {
+            const list = entityRolesMap.get(r.contactId) || [];
+            if (r.role) {
+                list.push({ id: r.role.id, name: r.role.name, color: r.role.color });
+            }
+            entityRolesMap.set(r.contactId, list);
+        }
+    }
+
     const associations = await (db.query as any)[tableName].findMany({
-        where: (t: any, { eq }: any) => eq(t[entityField], entityId),
+        where: (t: any, { eq }: any) => eq(t[entityField], targetEntityId),
         with: withOptions
     });
 
-    return associations.map((a: any) => {
+    const contacts = associations.map((a: any) => {
         const c = a.contact;
         if (!c) return null;
         
-        // Add participation status for events if present
+        const roles = entityRolesMap.get(c.id) || [];
+
+        // Add participation status, party size, notification pref, and roles if present
         const result = {
             ...c,
-            participationStatus: a.participationStatus || 'needsAction'
+            roles,
+            participationStatus: a.participationStatus || 'needsAction',
+            partySize: a.partySize ?? 1,
+            notifyOnChanges: Boolean(a.notifyOnChanges || c.notifyOnChanges)
         };
 
         if (includeSubEntities) {
@@ -251,4 +309,6 @@ export async function getEntityContacts(type: string, entityId: string, includeS
         }
         return result;
     }).filter(Boolean);
+
+    return sortContactsByPriority(contacts);
 }

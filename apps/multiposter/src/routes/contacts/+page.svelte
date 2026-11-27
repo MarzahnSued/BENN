@@ -1,13 +1,13 @@
 <script lang="ts">
-	import * as m from "$lib/paraglide/messages.js";
+	import * as m from "#lib/paraglide/messages.js";
 	import { listContacts } from "./list.remote";
 	import { listLocations } from "../locations/list.remote";
 	import { listTags } from "../tags/list.remote";
 	import { deleteContact } from "./[id]/delete.remote";
 
-	import Breadcrumb from "$lib/components/ui/Breadcrumb.svelte";
-	import Button from "$lib/components/ui/button/button.svelte";
-	import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
+	import Breadcrumb from "#lib/components/ui/Breadcrumb.svelte";
+	import Button from "#lib/components/ui/button/button.svelte";
+	import * as DropdownMenu from "#lib/components/ui/dropdown-menu/index.js";
 	import {
 		User,
 		Pencil,
@@ -25,19 +25,55 @@
 		ArrowRight,
 		ChevronsLeft,
 		ChevronsRight,
-		X
+		Tag as TagIcon,
+		Check,
+		UserX,
 	} from "@lucide/svelte";
 	import { toast } from "svelte-sonner";
 	import { onMount } from "svelte";
-	import { getPreference, setPreference } from "$lib/utils/idb";
+	import { page as pageState } from "$app/state";
+	import { afterNavigate, goto } from "$app/navigation";
+	import { getPreference, setPreference } from "#lib/utils/idb.js";
+
+	import {
+		FilterMenu,
+		ActiveFilterChips,
+		BulkActionToolbar,
+		type FilterGroup,
+		type FilterStateMap,
+		initPageFromUrl,
+		syncPageToUrl,
+		recordActiveItem,
+		activeItemAnchor,
+		ContactEncryptionBanner,
+		ContactEncryptionMigrationDialog,
+	} from "@ac/ui";
+	import {
+		checkContactEncryptionStatus,
+		startContactEncryptionMigration,
+		processContactEncryptionBatch,
+	} from "./encryption-migration.remote";
+
+	let showEncryptionMigrationDialog = $state(false);
+	const encryptionStatusQuery = checkContactEncryptionStatus();
+	const encryptionStatus = $derived(encryptionStatusQuery.current);
 
 	let sortField = $state<"updatedAt" | "createdAt" | "displayName">("updatedAt");
 	let sortOrder = $state<"asc" | "desc">("desc");
 	let searchQuery = $state("");
-	let page = $state(1);
+	const page = $derived(initPageFromUrl(pageState.url));
 	let limit = $state(50);
-	let selectedLocations = $state<string[]>([]);
-	let selectedTags = $state<string[]>([]);
+	let filterValues = $state<FilterStateMap>({});
+
+	function setPage(newPage: number) {
+		syncPageToUrl("contacts", newPage, pageState.url, goto);
+	}
+
+	import { getContactFilterGroups } from "#lib/filters/index.js";
+
+	const filterGroups = $derived<FilterGroup[]>(getContactFilterGroups(m));
+
+	let isInitialized = $state(false);
 
 	onMount(async () => {
 		try {
@@ -46,23 +82,21 @@
 				const prefs = JSON.parse(savedPrefs as string);
 				if (prefs.sortField) sortField = prefs.sortField;
 				if (prefs.sortOrder) sortOrder = prefs.sortOrder;
-				if (prefs.selectedLocations) selectedLocations = prefs.selectedLocations;
-				if (prefs.selectedTags) selectedTags = prefs.selectedTags;
-				// Backward compatibility for old singular prefs
-				if (prefs.locationId && selectedLocations.length === 0) selectedLocations = [prefs.locationId];
-				if (prefs.tagId && selectedTags.length === 0) selectedTags = [prefs.tagId];
+				if (prefs.filterValues) filterValues = prefs.filterValues;
 			}
 		} catch (e) {
 			console.error("Failed to load preferences", e);
+		} finally {
+			isInitialized = true;
 		}
 	});
 
 	$effect(() => {
+		if (!isInitialized) return;
 		const prefsToSave = {
 			sortField,
 			sortOrder,
-			selectedLocations,
-			selectedTags,
+			filterValues,
 		};
 		setPreference("contactsFilters", JSON.stringify(prefsToSave)).catch(console.error);
 	});
@@ -70,47 +104,48 @@
 	const filterState = $derived({
 		page,
 		limit,
-		search: searchQuery,
-		locationId: selectedLocations.length > 0 ? selectedLocations : undefined,
-		tagId: selectedTags.length > 0 ? selectedTags : undefined,
+		search: searchQuery || undefined,
+		locationId: (filterValues.locationId?.include?.length || filterValues.locationId?.exclude?.length) ? filterValues.locationId : undefined,
+		tagId: (filterValues.tagId?.include?.length || filterValues.tagId?.exclude?.length) ? filterValues.tagId : undefined,
 		sortField,
 		sortOrder,
 	});
 
-	const activeFiltersCount = $derived(selectedLocations.length + selectedTags.length);
+	let selectedIds = $state<string[]>([]);
 
-	const locationsQuery = listLocations({ limit: 1000, sortField: 'name', sortOrder: 'asc' });
-	const tagsQuery = listTags({ limit: 1000, sortField: 'name', sortOrder: 'asc' });
+	const contactsQuery = $derived(listContacts(filterState));
 
-	function toggleLocation(id: string) {
-		if (selectedLocations.includes(id)) {
-			selectedLocations = selectedLocations.filter((l) => l !== id);
-		} else {
-			selectedLocations = [...selectedLocations, id];
+	afterNavigate(({ from }) => {
+		if (from) {
+			void contactsQuery.refresh();
 		}
-		page = 1;
-	}
-
-	function toggleTag(id: string) {
-		if (selectedTags.includes(id)) {
-			selectedTags = selectedTags.filter((t) => t !== id);
-		} else {
-			selectedTags = [...selectedTags, id];
-		}
-		page = 1;
-	}
+	});
+	const contactsRes = $derived(contactsQuery.current);
+	const contactItems = $derived(contactsRes?.data ?? []);
 
 	async function handleDelete(contact: any) {
 		if (!window.confirm(m.delete_confirm({ item: m.contact() }))) return;
 		try {
 			await deleteContact([contact.id]);
 			toast.success(m.delete_successful());
-			listContacts(filterState).refresh();
+			await contactsQuery.refresh();
 		} catch (error: any) {
 			toast.error(error?.message || m.something_went_wrong());
 		}
 	}
 
+	async function handleBulkDelete() {
+		if (selectedIds.length === 0) return;
+		if (!window.confirm(m.delete_confirm({ item: `${selectedIds.length} ${m.feature_contacts_title()}` }))) return;
+		try {
+			await deleteContact(selectedIds);
+			toast.success(m.delete_successful());
+			selectedIds = [];
+			await contactsQuery.refresh();
+		} catch (error: any) {
+			toast.error(error?.message || m.something_went_wrong());
+		}
+	}
 </script>
 
 <div class="container mx-auto px-4 py-8">
@@ -120,15 +155,40 @@
 		<!-- Header -->
 		<div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4 bg-white dark:bg-gray-900 p-6 rounded-2xl shadow-sm border border-gray-100 dark:border-gray-800">
 			<div>
-				<h1 class="text-3xl font-black text-gray-900 dark:text-gray-100 tracking-tight">
-					{m.feature_contacts_title()}
-				</h1>
+				<h1 class="text-3xl font-black text-gray-900 dark:text-gray-100 tracking-tight">{m.feature_contacts_title()}</h1>
+				<p class="text-sm text-gray-500 dark:text-gray-400 mt-1">{m.feature_contacts_description()}</p>
 			</div>
-			<Button href="/contacts/new" class="w-full md:w-auto shadow-sm">
-				<Plus class="w-4 h-4 mr-2" />
-				{m.new_item({ item: m.contact() })}
-			</Button>
+			<div class="flex items-center gap-3 w-full md:w-auto">
+				<Button variant="outline" href="/contacts/obfuscations" class="w-full md:w-auto shadow-sm border-rose-200 text-rose-700 hover:bg-rose-50">
+					<UserX class="w-4 h-4 mr-2 text-rose-600" />
+					DSGVO Obfuskierung
+				</Button>
+				<Button href="/contacts/new" class="w-full md:w-auto shadow-sm">
+					<Plus class="w-4 h-4 mr-2" />
+					{m.new_item({ item: m.contact() })}
+				</Button>
+			</div>
 		</div>
+
+		<!-- Contact Encryption Migration Banner & Dialog -->
+		<ContactEncryptionBanner
+			status={encryptionStatus}
+			onopen={() => (showEncryptionMigrationDialog = true)}
+		/>
+
+		{#if showEncryptionMigrationDialog && encryptionStatus}
+			<ContactEncryptionMigrationDialog
+				bind:open={showEncryptionMigrationDialog}
+				statusData={encryptionStatus}
+				startMigrationRemote={startContactEncryptionMigration}
+				processBatchRemote={processContactEncryptionBatch}
+				oncomplete={async () => {
+					await encryptionStatusQuery.refresh();
+					await contactsQuery.refresh();
+				}}
+				onclose={() => (showEncryptionMigrationDialog = false)}
+			/>
+		{/if}
 
 		<!-- Action Bar -->
 		<div class="flex flex-col md:flex-row gap-3 mb-6">
@@ -138,101 +198,17 @@
 					type="text"
 					placeholder={m.search_contacts()}
 					bind:value={searchQuery}
-					oninput={() => (page = 1)}
+					oninput={() => setPage(1)}
 					class="pl-9 w-full px-3 py-2 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:bg-white transition-all bg-gray-50/50 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-100"
 				/>
 			</div>
 			<div class="flex items-center gap-2 shrink-0">
-				<DropdownMenu.Root>
-					<DropdownMenu.Trigger>
-						<Button variant="outline" class="relative border-gray-200 rounded-xl hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800">
-							<FilterIcon size={16} class="mr-2" />
-							{m.filters()}
-							{#if activeFiltersCount > 0}
-								<span
-									class="absolute -top-1 -right-1 w-5 h-5 bg-primary-600 text-white text-[10px] rounded-full flex items-center justify-center border-2 border-white dark:border-gray-900 shadow-sm"
-								>
-									{activeFiltersCount}
-								</span>
-							{/if}
-						</Button>
-					</DropdownMenu.Trigger>
-					<DropdownMenu.Content align="end" class="min-w-[200px] rounded-2xl shadow-xl border-gray-100 p-1">
-						<DropdownMenu.Label class="text-xs font-bold uppercase tracking-wider text-gray-400 px-3 py-2">
-							{m.system_filters()}
-						</DropdownMenu.Label>
-						<DropdownMenu.Separator class="bg-gray-50" />
-
-						{#await locationsQuery then locationsRes}
-						{#if locationsRes.data && locationsRes.data.length > 0}
-							<DropdownMenu.Sub>
-								<DropdownMenu.SubTrigger class="flex items-center gap-2 px-3 py-2 hover:bg-gray-50 rounded-lg">
-									<span>{m.locations()}</span>
-									{#if selectedLocations.length > 0}
-										<span class="ml-auto text-[10px] py-0.5 px-2 h-4 bg-primary-50 text-primary-700 rounded-full flex items-center justify-center font-bold">
-											{selectedLocations.length}
-										</span>
-									{/if}
-								</DropdownMenu.SubTrigger>
-								<DropdownMenu.SubContent class="w-56 p-1 max-h-[300px] overflow-y-auto rounded-xl shadow-lg border-gray-100">
-									{#each locationsRes.data as location}
-										<DropdownMenu.CheckboxItem
-											checked={selectedLocations.includes(location.id)}
-											onCheckedChange={() => toggleLocation(location.id)}
-											closeOnSelect={false}
-											class="rounded-lg py-2 px-3 text-sm cursor-pointer hover:bg-gray-50"
-										>
-											<span class="truncate block w-full">{location.name}</span>
-										</DropdownMenu.CheckboxItem>
-									{/each}
-								</DropdownMenu.SubContent>
-							</DropdownMenu.Sub>
-						{/if}
-						{/await}
-
-						{#await tagsQuery then tagsRes}
-						{#if tagsRes.data && tagsRes.data.length > 0}
-							<DropdownMenu.Sub>
-								<DropdownMenu.SubTrigger class="flex items-center gap-2 px-3 py-2 hover:bg-gray-50 rounded-lg">
-									<span>{m.tags()}</span>
-									{#if selectedTags.length > 0}
-										<span class="ml-auto text-[10px] py-0.5 px-2 h-4 bg-primary-50 text-primary-700 rounded-full flex items-center justify-center font-bold">
-											{selectedTags.length}
-										</span>
-									{/if}
-								</DropdownMenu.SubTrigger>
-								<DropdownMenu.SubContent class="w-56 p-1 max-h-[300px] overflow-y-auto rounded-xl shadow-lg border-gray-100">
-									{#each tagsRes.data as tag}
-										<DropdownMenu.CheckboxItem
-											checked={selectedTags.includes(tag.id)}
-											onCheckedChange={() => toggleTag(tag.id)}
-											closeOnSelect={false}
-											class="rounded-lg py-2 px-3 text-sm cursor-pointer hover:bg-gray-50"
-										>
-											<span class="truncate block w-full">{tag.name}</span>
-										</DropdownMenu.CheckboxItem>
-									{/each}
-								</DropdownMenu.SubContent>
-							</DropdownMenu.Sub>
-						{/if}
-						{/await}
-
-						{#if activeFiltersCount > 0}
-							<DropdownMenu.Separator class="bg-gray-50" />
-							<DropdownMenu.Item
-								class="text-red-600 font-medium py-2 rounded-lg cursor-pointer hover:bg-red-50 hover:text-red-700"
-								onclick={() => {
-									selectedLocations = [];
-									selectedTags = [];
-									page = 1;
-								}}
-							>
-								<X size={14} class="mr-2" />
-								{m.clear_filters()}
-							</DropdownMenu.Item>
-						{/if}
-					</DropdownMenu.Content>
-				</DropdownMenu.Root>
+				<FilterMenu
+					groups={filterGroups}
+					bind:filters={filterValues}
+					buttonLabel={m.filters()}
+					onchange={() => setPage(1)}
+				/>
 
 				<div class="flex items-center bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl px-1">
 					<select
@@ -254,22 +230,64 @@
 			</div>
 		</div>
 
+		<!-- Active Filter Chips -->
+		<ActiveFilterChips
+			groups={filterGroups}
+			filters={filterValues}
+			activeFiltersLabel={m.active_filters()}
+			clearAllLabel={m.clear_all_filters()}
+			onremove={(groupId: string, optId: string, type: "include" | "exclude") => {
+				const current = filterValues[groupId] || { include: [], exclude: [] };
+				filterValues = {
+					...filterValues,
+					[groupId]: {
+						include: type === "include" ? current.include.filter((id) => id !== optId) : current.include,
+						exclude: type === "exclude" ? current.exclude.filter((id) => id !== optId) : current.exclude,
+					},
+				};
+				setPage(1);
+			}}
+			onclearall={() => {
+				const reset: FilterStateMap = {};
+				for (const g of filterGroups) {
+					reset[g.id] = { include: [], exclude: [] };
+				}
+				filterValues = reset;
+				setPage(1);
+			}}
+		/>
+
 		<svelte:boundary>
-			{#if $effect.pending()}
+			{#if contactsQuery.loading && !contactsRes}
 				<div class="py-12 text-center text-gray-500">Loading...</div>
 			{/if}
-			<div class={[$effect.pending() && "opacity-50 pointer-events-none"]}>
+			<div class={[contactsQuery.loading && "opacity-60 transition-opacity"]}>
 				<!-- List -->
 				<div class="grid grid-cols-1 gap-5">
-					{#each (await listContacts(filterState)).data || [] as contact (contact.id)}
-						<div class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-100 dark:border-gray-800 p-5 flex flex-col hover:shadow-md transition-shadow">
+					{#each contactItems as contact (contact.id)}
+						<div
+							id="item-{contact.id}"
+							use:activeItemAnchor={{ feature: "contacts", id: contact.id }}
+							class="bg-white dark:bg-gray-900 rounded-xl shadow-sm border border-gray-100 dark:border-gray-800 p-5 flex flex-col hover:shadow-md transition-all {selectedIds.includes(contact.id) ? 'ring-2 ring-primary-500/50 border-primary-500 bg-primary-50/15 dark:bg-primary-950/20' : ''}"
+						>
 							<div class="flex-1 mb-5">
-								<div class="flex items-start gap-4">
+								<div class="flex items-start gap-3.5">
+									<input
+										type="checkbox"
+										bind:group={selectedIds}
+										value={contact.id}
+										class="mt-3.5 h-4.5 w-4.5 rounded border-gray-300 dark:border-gray-600 text-primary-600 focus:ring-primary-500 cursor-pointer shrink-0 transition-colors"
+										title={selectedIds.includes(contact.id) ? "Deselect" : "Select"}
+									/>
 									<div class="w-12 h-12 rounded-full bg-primary-50 dark:bg-primary-900/20 flex items-center justify-center text-primary-600 dark:text-primary-400 shrink-0">
 										<User size={24} />
 									</div>
 									<div class="flex-1 min-w-0">
-										<a href={`/contacts/${contact.id}/view`} class="block group mb-1">
+										<a
+											href={`/contacts/${contact.id}/view`}
+											onclick={() => recordActiveItem("contacts", contact.id)}
+											class="block group mb-1"
+										>
 											<h3 class="text-xl font-bold text-gray-900 dark:text-gray-100 group-hover:text-primary-600 dark:group-hover:text-primary-400 leading-snug truncate transition-colors">
 												{contact.displayName || `${contact.givenName || ""} ${contact.familyName || ""}`.trim() || m.unnamed_contact()}
 											</h3>
@@ -285,7 +303,7 @@
 												<div class="flex items-start gap-2">
 													<Mail size={16} class="text-gray-400 mt-1" />
 													<div class="flex flex-col">
-														{#each contact.emails as email}
+														{#each contact.emails as email (email.value || email.id || email)}
 															<span class="text-sm text-gray-700 dark:text-gray-300">
 																{email.value}
 																<span class="text-xs text-gray-400">({email.type})</span>
@@ -299,7 +317,7 @@
 												<div class="flex items-start gap-2">
 													<Phone size={16} class="text-gray-400 mt-1" />
 													<div class="flex flex-col">
-														{#each contact.phones as phone}
+														{#each contact.phones as phone (phone.value || phone.id || phone)}
 															<span class="text-sm text-gray-700 dark:text-gray-300">
 																{phone.value}
 																<span class="text-xs text-gray-400">({phone.type})</span>
@@ -314,7 +332,7 @@
 											<div class="flex items-start gap-2 mt-4">
 												<MapPin size={16} class="text-gray-400 mt-1 shrink-0" />
 												<div class="flex flex-col">
-													{#each contact.addresses as addr}
+													{#each contact.addresses as addr (addr.id || [addr.street, addr.city].join('-'))}
 														<span class="text-sm text-gray-700 dark:text-gray-300 break-words">
 															{[addr.street, addr.houseNumber, addr.zip, addr.city].filter(Boolean).join(" ")}
 														</span>
@@ -328,7 +346,13 @@
 
 							<div class="pt-4 mt-auto border-t border-gray-100 dark:border-gray-800 flex justify-end gap-2 w-full sm:w-auto">
 
-								<Button variant="outline" size="sm" href={`/contacts/${contact.id}`} class="flex-1 sm:flex-none">
+								<Button
+									variant="outline"
+									size="sm"
+									href={`/contacts/${contact.id}`}
+									onclick={() => recordActiveItem("contacts", contact.id)}
+									class="flex-1 sm:flex-none"
+								>
 									<Pencil class="w-4 h-4 mr-2" />
 									{m.edit()}
 								</Button>
@@ -341,15 +365,24 @@
 								</button>
 							</div>
 							<div class="text-[11px] text-gray-400 dark:text-gray-500 text-right px-1 mt-2">
-								{contact.createdAt ? m.updated_on({
-									date: new Date(contact.createdAt).toLocaleString([], {
+								{m.updated_on({
+									date: new Date(contact.updatedAt || contact.createdAt || Date.now()).toLocaleString([], {
 										year: "numeric",
 										month: "2-digit",
 										day: "2-digit",
 										hour: "2-digit",
 										minute: "2-digit",
 									}),
-								}) : ''}
+								})}
+								{#if contact.user}
+									| <a
+										href="/users/{contact.user.id}"
+										class="hover:underline hover:text-gray-900 dark:hover:text-gray-100 transition-colors"
+										>{contact.user.name ||
+											contact.user.email ||
+											"User"}</a
+									>
+								{/if}
 							</div>
 						</div>
 						{:else}
@@ -365,16 +398,15 @@
 					{/each}
 
 					<!-- Pagination -->
-					{#await listContacts(filterState) then res}
-					{#if res && res.total > limit}
-						{@const totalPages = Math.ceil(res.total / limit)}
+					{#if contactsRes && contactsRes.total > limit}
+						{@const totalPages = Math.ceil(contactsRes.total / limit)}
 						<div class="flex flex-col sm:flex-row items-center justify-between gap-4 mt-8 pt-6 border-t border-gray-100 dark:border-gray-800">
 							<div class="flex items-center gap-3 text-sm text-gray-500 dark:text-gray-400">
-								<span>{m.showing_range({ from: (page - 1) * limit + 1, to: Math.min(page * limit, res.total), total: res.total })}</span>
+								<span>{m.showing_range({ from: (page - 1) * limit + 1, to: Math.min(page * limit, contactsRes.total), total: contactsRes.total })}</span>
 								<div class="flex items-center gap-1 opacity-60 hover:opacity-100 transition-opacity">
 									<select
 										bind:value={limit}
-										onchange={() => (page = 1)}
+										onchange={() => setPage(1)}
 										class="text-xs bg-transparent border-gray-200 dark:border-gray-700 rounded-md py-1 pl-2 pr-6 text-gray-500 cursor-pointer focus:ring-0"
 									>
 										<option value={10}>{m.items_per_page({ count: 10 })}</option>
@@ -389,7 +421,7 @@
 									variant="outline"
 									size="icon"
 									disabled={page === 1}
-									onclick={() => page = 1}
+									onclick={() => setPage(1)}
 									class="h-9 w-9 border-gray-200 dark:border-gray-700 opacity-60 hover:opacity-100 hidden sm:flex shrink-0"
 									title={m.first_page()}
 								>
@@ -399,7 +431,7 @@
 									variant="outline"
 									size="sm"
 									disabled={page === 1}
-									onclick={() => page > 1 && page--}
+									onclick={() => page > 1 && setPage(page - 1)}
 									class="h-9 px-3 border-gray-200 dark:border-gray-700 shrink-0"
 								>
 									<ArrowLeft size={16} class="mr-1.5 hidden sm:block" />
@@ -407,10 +439,11 @@
 								</Button>
 								<div class="flex items-center gap-1 px-1 sm:px-2 font-medium text-sm text-gray-700 dark:text-gray-300">
 									<select
-										bind:value={page}
+										value={page}
+										onchange={(e) => setPage(Number(e.currentTarget.value))}
 										class="text-sm bg-transparent border-none font-medium p-0 focus:ring-0 text-center cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 rounded px-1 min-w-[2.5rem]"
 									>
-										{#each Array(totalPages) as _, i}
+										{#each Array(totalPages) as _, i (i)}
 											<option value={i + 1}>{i + 1}</option>
 										{/each}
 									</select>
@@ -420,7 +453,7 @@
 									variant="outline"
 									size="sm"
 									disabled={page === totalPages}
-									onclick={() => page < totalPages && page++}
+									onclick={() => page < totalPages && setPage(page + 1)}
 									class="h-9 px-3 border-gray-200 dark:border-gray-700 shrink-0"
 								>
 									{m.next()}
@@ -430,7 +463,7 @@
 									variant="outline"
 									size="icon"
 									disabled={page === totalPages}
-									onclick={() => page = totalPages}
+									onclick={() => setPage(totalPages)}
 									class="h-9 w-9 border-gray-200 dark:border-gray-700 opacity-60 hover:opacity-100 hidden sm:flex shrink-0"
 									title={m.last_page()}
 								>
@@ -439,13 +472,23 @@
 							</div>
 						</div>
 					{/if}
-					{/await}
 				</div>
 			</div>
 			{#snippet failed(error: unknown)}
 				<div class="py-12 text-center text-red-500">{error instanceof Error ? error.message : "Failed to load."}</div>
 			{/snippet}
 		</svelte:boundary>
+
+		<BulkActionToolbar
+			{selectedIds}
+			totalCount={contactItems.length}
+			onSelectAll={() => (selectedIds = contactItems.map((c: any) => c.id))}
+			onDeselectAll={() => (selectedIds = [])}
+			onDelete={handleBulkDelete}
+			deleteLabel={m.delete()}
+			selectAllLabel={m.select_all()}
+			deselectAllLabel={m.deselect_all()}
+		/>
 	</div>
 </div>
 

@@ -1,25 +1,35 @@
-import { form } from '$app/server';
-import { db } from '@ac/db';
-import { tag } from '@ac/db';
-import { eq, and } from '@ac/db';
-import { ensureAccess, getAuthenticatedUser } from '$lib/server/authorization';
-import * as v from 'valibot';
-import { listTags } from '../list.remote';
-
-const updateTagSchema = v.object({
-    id: v.pipe(v.string(), v.uuid()),
-    name: v.pipe(v.string(), v.minLength(1, 'Name is required')),
-});
+import { form, requested } from '$app/server';
+import { db, tag, eq } from '@ac/db';
+import { ensureAccess, getAuthenticatedUser } from '#lib/server/authorization.js';
+import { updateTagSchema } from '@ac/validations';
+import { listTags } from '../list.remote.js';
+import { readTag } from './read.remote.js';
 
 export const updateTag = form(updateTagSchema, async (input) => {
     const user = getAuthenticatedUser();
-    ensureAccess(user, "events");
+    ensureAccess(user, "tags");
 
     const [updatedTag] = await db.update(tag)
-        .set({ name: input.name })
+        .set({
+            name: input.name,
+            visibility: input.visibility,
+            categoryId: input.categoryId !== undefined ? (input.categoryId || null) : undefined,
+            color: input.color,
+            description: input.description,
+        })
         .where(eq(tag.id, input.id))
         .returning();
 
-    await listTags({ limit: 50 }).refresh();
-    return { success: true, ...updatedTag };
+    if (updatedTag) {
+        readTag(input.id).set(updatedTag);
+    }
+
+    try {
+        await requested(listTags, 20).refreshAll();
+    } catch { /* ignore */ }
+    void listTags().refresh();
+    void listTags({}).refresh();
+    void listTags({ limit: 50 }).refresh();
+
+    return { success: true, tag: updatedTag, ...updatedTag };
 });

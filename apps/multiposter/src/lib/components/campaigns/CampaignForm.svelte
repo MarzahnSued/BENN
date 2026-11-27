@@ -1,13 +1,13 @@
 <script lang="ts">
-    import * as m from "$lib/paraglide/messages";
+    import * as m from "#lib/paraglide/messages.js";
     import { goto } from "$app/navigation";
     import type { Campaign } from "../../../routes/campaigns/[id]/read.remote";
     import { deleteCampaigns } from "../../../routes/campaigns/[id]/delete.remote";
-    import Breadcrumb from "$lib/components/ui/Breadcrumb.svelte";
-    import AsyncButton from "$lib/components/ui/AsyncButton.svelte";
+    import Breadcrumb from "#lib/components/ui/Breadcrumb.svelte";
+    import AsyncButton from "#lib/components/ui/AsyncButton.svelte";
     import { toast } from "svelte-sonner";
-    import { Button } from "$lib/components/ui/button";
-    import { handleDelete, translateIssue } from "@ac/ui";
+    import { Button } from "#lib/components/ui/button/index.js";
+    import { handleDelete, translateIssue, getLastListUrl, useFormValidationFeedback } from "@ac/ui";
     import type { updateCampaign } from "../../../routes/campaigns/[id]/update.remote";
     import type { createCampaign } from "../../../routes/campaigns/new/create.remote";
 
@@ -29,13 +29,8 @@
     // svelte-ignore state_referenced_locally
     const rf = (remoteFunction as any).preflight(validationSchema);
 
-    let prevIssuesLength = $state(0);
-    $effect(() => {
-        const issues = (rf as any).allIssues?.() ?? [];
-        if (issues.length > 0 && prevIssuesLength === 0) {
-            toast.error(m.please_fix_validation());
-        }
-        prevIssuesLength = issues.length;
+    const feedback = useFormValidationFeedback(() => rf, {
+        message: () => m.please_fix_validation(),
     });
 </script>
 
@@ -71,12 +66,14 @@
                         loading={deleteCampaigns.pending}
                         variant="destructive"
                         onclick={async () => {
-                            await handleDelete({
+                            const ok = await handleDelete({
                                 ids: [initialData.id],
                                 deleteFn: deleteCampaigns,
                                 itemName: m.feature_campaigns_title().toLowerCase(),
                             });
-                            goto("/campaigns");
+                            if (ok) {
+                                goto(getLastListUrl("campaigns", "/campaigns"));
+                            }
                         }}
                     >
                         {m.delete()}
@@ -101,7 +98,7 @@
                             return;
                         }
                         toast.success(m.successfully_saved());
-                        goto("/campaigns");
+                        goto(getLastListUrl("campaigns", "/campaigns"));
                     } catch (error: unknown) {
                         const err = error as { message?: string };
                         toast.error(
@@ -125,7 +122,7 @@
                         ? 'border-red-500'
                         : 'border-gray-300'}"
                     placeholder={m.enter_campaign_name()}
-                    onblur={() => rf.validate()}
+                    onblur={() => { void rf.validate().catch(() => {}); }}
                 />
                 {#each rf.fields.name.issues() ?? [] as issue}
                     <p class="mt-1 text-sm text-red-600">
@@ -145,7 +142,7 @@
                         ? 'border-red-500'
                         : 'border-gray-300'}"
                     placeholder={"{}"}
-                    onblur={() => rf.validate()}
+                    onblur={() => { void rf.validate().catch(() => {}); }}
                 ></textarea>
                 {#each rf.fields.content.issues() ?? [] as issue}
                     <p class="mt-1 text-sm text-red-600">
@@ -165,7 +162,7 @@
                 >
                     {isUpdating ? m.save_changes() : m.create_new({ item: m.campaign_label() })}
                 </AsyncButton>
-                <Button variant="secondary" href="/campaigns" size="default">
+                <Button variant="secondary" href={getLastListUrl("campaigns", "/campaigns")} size="default">
                     {m.cancel()}
                 </Button>
             </div>

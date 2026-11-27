@@ -1,5 +1,5 @@
 {
-    "installCommand": "npm i -g pnpm@latest && npx pnpm install",
+    "installCommand": "npm i -g pnpm@12.4.2 && npx pnpm install --no-frozen-lockfile",
     "buildCommand": "pnpm build",
     "outputDirectory": ".vercel/output",
     "crons": [

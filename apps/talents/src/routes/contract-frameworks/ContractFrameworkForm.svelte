@@ -1,11 +1,9 @@
 <script lang="ts">
-    import AsyncButton from "@ac/ui/components/AsyncButton.svelte";
     import { toast } from "svelte-sonner";
-    import { Button } from "@ac/ui/components/button";
     import { goto } from "$app/navigation";
     import { untrack } from "svelte";
-    import * as m from "$lib/paraglide/messages";
-    import { translateIssue } from "@ac/ui";
+    import * as m from "#lib/paraglide/messages.js";
+    import { AsyncButton, Button, translateIssue, useFormValidationFeedback } from "@ac/ui";
 
     let {
         remoteFunction,
@@ -19,16 +17,9 @@
 
     const rf = $derived((typeof remoteFunction === "function" ? remoteFunction() : remoteFunction) as any);
 
-    let prevIssuesLength = $state(0);
-    $effect(() => {
-        const issues = rf?.allIssues?.() ?? [];
-        if (issues.length > 0 && prevIssuesLength === 0) {
-            toast.error(m.please_fix_validation());
-        }
-        prevIssuesLength = issues.length;
+    const feedback = useFormValidationFeedback(() => rf, {
+        message: () => m.please_fix_validation(),
     });
-
-
 </script>
 
 <form
@@ -63,7 +54,7 @@
                 {...rf.fields.name.as("text")}
                 class="mt-2 w-full px-4 py-2 border rounded-md focus:ring-2 focus:ring-blue-500 {(rf.fields.name.issues?.() ?? []).length > 0 ? 'border-red-500' : 'border-gray-300'}"
                 placeholder={m.enter_framework_name()}
-                onblur={() => rf.validate()}
+                onblur={() => { void rf.validate().catch(() => {}); }}
                 value={initialData?.name ?? ""}
             />
             {#each rf.fields.name.issues?.() ?? [] as issue}

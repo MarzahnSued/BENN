@@ -1,32 +1,39 @@
 <script lang="ts">
-    import * as m from "$lib/paraglide/messages";
+    import * as m from "#lib/paraglide/messages.js";
     import { goto } from "$app/navigation";
-    import Breadcrumb from "$lib/components/ui/Breadcrumb.svelte";
-    import AsyncButton from "$lib/components/ui/AsyncButton.svelte";
-    import Button from "$lib/components/ui/button/button.svelte";
-    import SyncCheckboxBlock from "$lib/components/sync/SyncCheckboxBlock.svelte";
+    import Breadcrumb from "#lib/components/ui/Breadcrumb.svelte";
+    import AsyncButton from "#lib/components/ui/AsyncButton.svelte";
+    import Button from "#lib/components/ui/button/button.svelte";
+    import SyncCheckboxBlock from "#lib/components/sync/SyncCheckboxBlock.svelte";
     import { toast } from "svelte-sonner";
     import { deleteAnnouncements as deleteAnnouncementAction } from "../../../routes/announcements/[id]/delete.remote";
-    import { EntityManager, LocationForm, handleDelete, translateIssue } from "@ac/ui";
-    import ContactForm from "$lib/components/contacts/ContactForm.svelte";
+    import { EntityManager, TagManager, LocationForm, TagForm, handleDelete, translateIssue, matchContactSearch, getLastListUrl, useFormValidationFeedback } from "@ac/ui";
+    import ContactForm from "#lib/components/contacts/ContactForm.svelte";
     import { listTags as listTagsRemote } from "../../../routes/tags/list.remote";
     import { createTag as createTagRemote } from "../../../routes/tags/new/create.remote";
     import { updateTag as updateTagRemote } from "../../../routes/tags/[id]/update.remote";
-    import { deleteTag as deleteTagRemote } from "../../../routes/tags/[id]/delete.remote";
+    import { readTag as readTagRemote } from "../../../routes/tags/[id]/read.remote";
+    import {
+        listTagCategories as listTagCategoriesRemote,
+        createTagCategoryCommand,
+        updateTagCategoryCommand,
+        deleteTagCategoryAction
+    } from "../../../routes/tags/categories.remote";
     import * as v from "valibot";
 
 
     import { Tag as TagIcon } from "@lucide/svelte";
     import { listLocations } from "../../../routes/locations/list.remote";
-    import { type Location } from "@ac/validations";
+    import { type Location, createTagSchema, updateTagSchema } from "@ac/validations";
+    import { getLocationFilterGroups, getContactFilterGroups } from "#lib/filters/index.js";
 
     import { createLocation } from "../../../routes/locations/new/create.remote";
     import { updateLocation } from "../../../routes/locations/[id]/update.remote";
+    import { readLocation } from "../../../routes/locations/[id]/read.remote";
     import {
         createLocationSchema,
         updateLocationSchema,
     } from "@ac/validations";
-    import { deleteLocation } from "../../../routes/locations/[id]/delete.remote";
     import {
         fetchEntityLocations,
         addLocationAssociation,
@@ -42,28 +49,57 @@
     } from "../../../routes/contacts/associate.remote";
     import { createContact } from "../../../routes/contacts/new/create.remote";
     import { updateContact } from "../../../routes/contacts/[id]/update.remote";
+    import { readContact } from "../../../routes/contacts/[id]/read.remote";
     import {
         createContactSchema,
         updateContactSchema,
     } from "@ac/validations";
-    import { deleteContact } from "../../../routes/contacts/[id]/delete.remote";
     import { onMount, untrack } from "svelte";
     import { MapPin, User } from "@lucide/svelte";
 
-    import RichTextEditor from "$lib/components/cms/RichTextEditor.svelte";
+    import RichTextEditor from "#lib/components/cms/RichTextEditor.svelte";
+    import EventContactRoleSelector from "#lib/components/events/EventContactRoleSelector.svelte";
+    import EventRoleManagerModal from "#lib/components/events/EventRoleManagerModal.svelte";
+    import { FieldCollaboratorBadge, type CollaborationRoom } from "#lib/client/collaboration/index.js";
 
     let {
         remoteFunction,
         validationSchema,
         isUpdating = false,
         initialData = null,
+        collab = null,
+    }: {
+        remoteFunction: any;
+        validationSchema: any;
+        isUpdating?: boolean;
+        initialData?: any;
+        collab?: CollaborationRoom | null;
     } = $props();
 
     // Initialize form state
     // svelte-ignore state_referenced_locally
     const rf = (remoteFunction as any).preflight(validationSchema);
 
+    const feedback = useFormValidationFeedback(() => rf, {
+        message: () => m.please_fix_validation(),
+    });
+
     const type = "announcement";
+
+    const tagCategoriesQuery = $derived(listTagCategoriesRemote({ limit: 100 }));
+    const availableTagCategories = $derived(tagCategoriesQuery.current?.data ?? []);
+
+    function getCollaboratorStyle(fieldName: string) {
+        const peer = collab?.getFieldCollaborator(fieldName);
+        if (!peer) return undefined;
+        return `border-color: ${peer.color.border}; box-shadow: 0 0 0 2px ${peer.color.ring};`;
+    }
+
+    function getCollaboratorOutlineStyle(fieldName: string) {
+        const peer = collab?.getFieldCollaborator(fieldName);
+        if (!peer) return undefined;
+        return `outline: 2px solid ${peer.color.border}; box-shadow: 0 0 0 3px ${peer.color.ring};`;
+    }
 
 
     // svelte-ignore state_referenced_locally
@@ -74,6 +110,20 @@
     );
     // svelte-ignore state_referenced_locally
     let selectedContactIds = $state<string[]>(untrack(() => initialData?.contactIds || []));
+
+    let isRoleManagerOpen = $state(false);
+    // svelte-ignore state_referenced_locally
+    let contactRolesState = $state<Record<string, string[]>>((() => {
+        const map: Record<string, string[]> = {};
+        if (initialData?.contacts) {
+            for (const c of initialData.contacts as any[]) {
+                if (c.id && Array.isArray(c.roles)) {
+                    map[c.id] = c.roles.map((r: any) => r.id || r);
+                }
+            }
+        }
+        return map;
+    })());
     // svelte-ignore state_referenced_locally
     let isPublic = $state(untrack(() => initialData?.isPublic ?? false));
     // svelte-ignore state_referenced_locally
@@ -123,12 +173,14 @@
                 variant="destructive"
                 loading={deleteAnnouncementAction.pending}
                 onclick={async () => {
-                    await handleDelete({
+                    const ok = await handleDelete({
                         ids: [initialData.id],
                         deleteFn: deleteAnnouncementAction,
                         itemName: m.announcement().toLowerCase(),
                     });
-                    goto("/announcements");
+                    if (ok) {
+                        goto(getLastListUrl("announcements", "/announcements"));
+                    }
                 }}
             >
                 {m.delete()}
@@ -136,7 +188,8 @@
         {/if}
     </div>
 
-    <form {...rf.enhance(async ({ submit }: { submit: any }) => {
+    <form
+        {...rf.enhance(async ({ submit }: { submit: any }) => {
         try {
             const result = await submit();
             if (result?.error) {
@@ -147,7 +200,7 @@
             }
 
             toast.success(m.successfully_saved());
-            goto("/announcements");
+            goto(getLastListUrl("announcements", "/announcements"));
         } catch (error: any) {
             toast.error(error.message || m.something_went_wrong());
         }
@@ -168,6 +221,13 @@
             )}
             class="hidden"
         />
+        <input
+            {...rf.fields.contactRolesJson.as(
+                "text",
+                JSON.stringify(contactRolesState),
+            )}
+            class="hidden"
+        />
 
         <div class="bg-white shadow rounded-lg p-6 space-y-4">
             <h2 class="text-xl font-semibold mb-4 border-b pb-2">
@@ -175,15 +235,21 @@
             </h2>
 
             <div>
-                <label
-                    for="title"
-                    class="block text-sm font-medium text-gray-700 mb-1"
-                >
-                    {m.title()} <span class="text-red-500">*</span>
-                </label>
+                <div class="flex items-center justify-between mb-1">
+                    <label
+                        for="title"
+                        class="block text-sm font-medium text-gray-700"
+                    >
+                        {m.title()} <span class="text-red-500">*</span>
+                    </label>
+                    <FieldCollaboratorBadge collaborator={collab?.getFieldCollaborator('title')} />
+                </div>
                 <input
                     {...rf.fields.title.as("text", initialData?.title ?? "")}
                     required
+                    onfocus={() => collab?.setFocus('title')}
+                    onblur={() => collab?.setFocus(null)}
+                    style={getCollaboratorStyle('title')}
                     class="w-full px-3 py-2 border rounded-md focus:ring-2 focus:ring-blue-500 border-gray-300"
                     placeholder={m.announcement_title_placeholder()}
                 />
@@ -193,16 +259,24 @@
             </div>
 
             <div>
-                <label
-                    for="content"
-                    class="block text-sm font-medium text-gray-700 mb-1"
+                <div class="flex items-center justify-between mb-1">
+                    <label
+                        for="content"
+                        class="block text-sm font-medium text-gray-700"
+                    >
+                        {m.content()} <span class="text-red-500">*</span>
+                    </label>
+                    <FieldCollaboratorBadge collaborator={collab?.getFieldCollaborator('content')} />
+                </div>
+                <div
+                    class="prose max-w-none rounded-md transition-shadow"
+                    style={getCollaboratorOutlineStyle('content')}
+                    onfocusin={() => collab?.setFocus('content')}
+                    onfocusout={() => collab?.setFocus(null)}
                 >
-                    {m.content()} <span class="text-red-500">*</span>
-                </label>
-                <div class="prose max-w-none">
                     <RichTextEditor 
                         value={rf.fields.content.value() ?? initialData?.content ?? ""}
-                        onchange={(v) => rf.fields.content.set(v)}
+                        onchange={(v: string) => rf.fields.content.set(v)}
                     />
                     {#if (rf.fields.content.value() ?? initialData?.content) !== undefined && (rf.fields.content.value() ?? initialData?.content) !== null}
                         <input
@@ -217,126 +291,36 @@
             </div>
 
             <div>
-                <h3 class="text-sm font-medium text-gray-700 flex items-center gap-2 mb-2">
-                    <TagIcon size={16} class="text-indigo-500" />
+                <h3 class="text-lg font-semibold mb-2 flex items-center gap-2">
+                    <TagIcon size={18} class="text-blue-600" />
                     {m.tags()}
                 </h3>
                 {#key initialData?.id || "new"}
-                    <EntityManager {m}
+                    <TagManager
                         title={m.tags()}
                         icon={TagIcon}
                         mode="embedded"
+                        preferenceKey="em_filters_announcement_tags"
                         initialItems={initialData?.tags || []}
                         listItemsRemote={listTagsRemote}
                         onchange={(ids: any, items: any[]) => {
                             tagsString = items.map((i) => i.name).join(", ");
                         }}
-                        deleteItemRemote={deleteTagRemote}
                         createRemote={createTagRemote}
-                        createSchema={v.object({
-                            name: v.pipe(v.string(), v.minLength(1)),
-                        })}
+                        createSchema={createTagSchema}
                         updateRemote={updateTagRemote}
-                        updateSchema={v.object({
-                            name: v.pipe(v.string(), v.minLength(1)),
-                        })}
-                        getFormData={(t: any) => t}
-                        searchPredicate={(t: any, q: string) =>
-                            t.name.toLowerCase().includes(q.toLowerCase())}
-                        loadingLabel={m.loading_item({ item: m.tags() })}
-                        noItemsLabel={m.no_items_associated_label({
-                            item: m.tags(),
-                        })}
-                        noItemsFoundLabel={m.no_items_found({ item: m.tags() })}
-                        searchPlaceholder={m.search_placeholder({
-                            item: m.tags(),
-                        })}
-                        linkItemLabel={m.link_item_label({ item: m.tags() })}
-                        associatedItemLabel={m.associated_item_label({
-                            item: m.tags(),
-                        })}
-                        quickCreateLabel={m.quick_create()}
-                        closeSearchLabel={m.close_search()}
-                        editLabel={m.edit()}
-                        deleteLabel={m.delete()}
-                        unlinkLabel={m.unlink()}
-                        selectAllLabel={m.select_all()}
-                        deselectAllLabel={m.deselect_all()}
-                    >
-                        {#snippet renderItemLabel(tag: any)}
-                            {tag.name}
-                        {/snippet}
-                        {#snippet renderForm({
-                            remoteFunction,
-                            schema,
-                            initialData: formData,
-                            onSuccess,
-                            onCancel,
-                            id,
-                        }: any)}
-                            {@const rfState = remoteFunction.preflight(schema)}
-                            <form
-                                {...rfState.enhance(
-                                    async ({ submit }: { submit: any }) => {
-                                        try {
-                                            const res = await submit();
-                                            if (res && res.success !== false) {
-                                                onSuccess(res);
-                                            }
-                                        } catch (err) {
-                                            console.error(
-                                                "[AnnouncementForm] Quick Create Error:",
-                                                err,
-                                            );
-                                        }
-                                    },
-                                )}
-                                class="space-y-4 p-4"
-                            >
-                                {#if id && rfState.fields?.id}
-                                    <input
-                                        {...rfState.fields.id.as("text", id)}
-                                        class="hidden"
-                                    />
-                                {/if}
-                                <div>
-                                    <label
-                                        for="tag-name"
-                                        class="block text-sm font-medium text-gray-700"
-                                        >{m.summary()}</label
-                                    >
-                                    <input
-                                        {...rfState.fields.name.as("text")}
-                                        class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm"
-                                        value={formData?.name ?? ""}
-                                    />
-                                    {#each (rfState.fields.name.issues() ?? []) as issue}
-                                        <p class="mt-1 text-sm text-red-600">
-                                            {translateIssue(issue.message, m)}
-                                        </p>
-                                    {/each}
-                                </div>
-                                <div
-                                    class="flex justify-end gap-2 pt-4 border-t"
-                                >
-                                    <Button
-                                        variant="outline"
-                                        type="button"
-                                        onclick={onCancel}
-                                        >{m.cancel()}</Button
-                                    >
-                                    <AsyncButton
-                                        type="submit"
-                                        loading={rfState.pending}
-                                    >
-                                        {id
-                                            ? m.save_changes()
-                                            : m.create_item({ item: "Tag" })}
-                                    </AsyncButton>
-                                </div>
-                            </form>
-                        {/snippet}
-                    </EntityManager>
+                        updateSchema={updateTagSchema}
+                        readItemRemote={readTagRemote}
+                        categories={availableTagCategories}
+                        categoriesRemote={listTagCategoriesRemote}
+                        createCategoryRemote={createTagCategoryCommand}
+                        updateCategoryRemote={updateTagCategoryCommand}
+                        deleteCategoryRemote={deleteTagCategoryAction}
+                        onCategoryCreated={() => { void tagCategoriesQuery.refresh(); }}
+                        onCategoryUpdated={() => { void tagCategoriesQuery.refresh(); }}
+                        onCategoryDeleted={() => { void tagCategoriesQuery.refresh(); }}
+                        {m}
+                    />
                 {/key}
             </div>
 
@@ -364,6 +348,7 @@
                             initialItems={locs.data.filter((l: any) =>
                                 selectedLocationIds.includes(l.id),
                             )}
+                            filters={getLocationFilterGroups(m)}
                             onchange={(ids: string[]) =>
                                 (selectedLocationIds = ids)}
                             listItemsRemote={listLocations as any}
@@ -380,18 +365,11 @@
                                     locationId: p.itemId,
                                     // @ts-ignore
                                 } as any)}
-                            deleteItemRemote={async (ids: string[]) => {
-                                return await handleDelete({
-                                    ids,
-                                    deleteFn: deleteLocation,
-                                    itemName: m.location().toLowerCase(),
-                                });
-                            }}
                             createRemote={createLocation}
                             createSchema={createLocationSchema}
                             updateRemote={updateLocation}
                             updateSchema={updateLocationSchema}
-                            getFormData={(l: Location) => l}
+                            readItemRemote={readLocation}
                             searchPredicate={(l: Location, q: string) => {
                                 return (
                                     l.name
@@ -550,39 +528,30 @@
                     mode="embedded"
                     {type}
                     entityId={initialData?.id}
-                    onchange={(ids: string[]) => (selectedContactIds = ids)}
+                    filters={getContactFilterGroups(m)}
+                    onchange={(ids: string[]) => {
+                        selectedContactIds = ids;
+                        const newRolesState: Record<string, string[]> = {};
+                        for (const id of ids) {
+                            if (contactRolesState[id]) {
+                                newRolesState[id] = contactRolesState[id];
+                            }
+                        }
+                        contactRolesState = newRolesState;
+                        rf.fields.contactRolesJson.set(JSON.stringify(contactRolesState));
+                    }}
                     listItemsRemote={listContacts as any}
                     fetchAssociationsRemote={fetchEntityContacts as any}
                     addAssociationRemote={async (p: any) =>
                         addAssociation({ ...p, contactId: p.itemId } as any)}
                     removeAssociationRemote={async (p: any) =>
                         removeAssociation({ ...p, contactId: p.itemId } as any)}
-                    deleteItemRemote={async (ids: string[]) => {
-                        return await handleDelete({
-                            ids,
-                            deleteFn: deleteContact,
-                            itemName: m.contact().toLowerCase(),
-                        });
-                    }}
                     createRemote={createContact}
                     createSchema={createContactSchema}
                     updateRemote={updateContact}
                     updateSchema={updateContactSchema}
-                    getFormData={(c: Contact) => ({
-                        contact: c,
-                        emails: c.emails,
-                        phones: c.phones,
-                        addresses: c.addresses,
-                        relations: c.relations,
-                        tags: c.tags,
-                    })}
-                    searchPredicate={(c: Contact, q: string) => {
-                        const name = (
-                            c.displayName ||
-                            `${c.givenName || ""} ${c.familyName || ""}`
-                        ).toLowerCase();
-                        return name.includes(q.toLowerCase());
-                    }}
+                    readItemRemote={readContact}
+                    searchPredicate={matchContactSearch}
                     loadingLabel={m.loading_item({ item: m.contacts() })}
                     noItemsLabel={m.no_items_associated_label({
                         item: m.contacts(),
@@ -608,9 +577,25 @@
                         item: m.contact(),
                     })}
                 >
+                    {#snippet rolesSnippet(contact: any)}
+                        <EventContactRoleSelector
+                            {contact}
+                            entityType="announcement"
+                            entityId={initialData?.id}
+                            selectedRoleIds={contactRolesState[contact.id] ?? []}
+                            onchange={(newRoleIds: string[]) => {
+                                contactRolesState[contact.id] = newRoleIds;
+                                rf.fields.contactRolesJson.set(JSON.stringify(contactRolesState));
+                            }}
+                            onopenManager={() => (isRoleManagerOpen = true)}
+                        />
+                    {/snippet}
+
                     {#snippet renderItemLabel(contact: any)}
                         {contact.displayName ||
-                            `${contact.givenName || ""} ${contact.familyName || ""}`}
+                            `${contact.givenName || ""} ${contact.familyName || ""}`.trim() ||
+                            contact.company ||
+                            m.unnamed_contact()}
                     {/snippet}
                     {#snippet renderForm({
                         remoteFunction: rf,
@@ -650,12 +635,15 @@
             </AsyncButton>
             <Button
                 variant="secondary"
-                href="/announcements"
+                href={getLastListUrl("announcements", "/announcements")}
                 size="default"
                 class="ml-3"
             >
                 {m.cancel()}
             </Button>
         </div>
+        <EventRoleManagerModal
+            bind:open={isRoleManagerOpen}
+        />
     </form>
 </div>

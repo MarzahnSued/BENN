@@ -1,105 +1,135 @@
 <script lang="ts">
-	import { LoadingSection, ErrorSection } from "@ac/ui";
-	import * as m from "$lib/paraglide/messages.js";
-	import { page } from "$app/state";
-	import { goto } from "$app/navigation";
-    import { browser } from "$app/environment";
-	import { readSynchronization as read, getOperations } from "./read.remote";
-	import {
-		updateSynchronization as update,
-		type UpdateSynchronizationInput as UpdateSyncInput,
-	} from "./update.remote";
-	import { updateSynchronizationSchema } from "$lib/validations/synchronizations";
-	import { removeBulk } from "./delete.remote";
-	import { sync } from "./sync.remote";
-	import Breadcrumb from "$lib/components/ui/Breadcrumb.svelte";
-	import AsyncButton from "$lib/components/ui/AsyncButton.svelte";
-	import SynchronizationForm from "$lib/components/synchronizations/SynchronizationForm.svelte";
-	import { handleDelete } from "@ac/ui";
-	import { toast } from "svelte-sonner";
-	import {
-		Calendar,
-		RefreshCw,
-		Trash2,
-		CircleCheck,
-		CircleX,
-		Clock,
+    import { LoadingSection, ErrorSection } from "@ac/ui";
+    import * as m from "#lib/paraglide/messages.js";
+    import { page } from "$app/state";
+    import { goto } from "$app/navigation";
+    import { browser } from '$app/env';
+    import { readSynchronization as read, getOperations } from "./read.remote";
+    import { updateSynchronization as update } from "./update.remote";
+	import { updateSynchronizationSchema, type UpdateSynchronizationInput as UpdateSyncInput } from "#lib/validations/synchronizations.js";
+    import { removeBulk } from "./delete.remote";
+    import { startBulkSync, processBulkSyncBatch, sync } from "./sync.remote";
+    import Breadcrumb from "#lib/components/ui/Breadcrumb.svelte";
+    import AsyncButton from "#lib/components/ui/AsyncButton.svelte";
+    import SynchronizationForm from "#lib/components/synchronizations/SynchronizationForm.svelte";
+    import { handleDelete, getLastListUrl, recordActiveItem, useFormValidationFeedback } from "@ac/ui";
+    import { toast } from "svelte-sonner";
+    import {
+        Calendar,
+        RefreshCw,
+        Trash2,
+        CircleCheck,
+        CircleX,
+        Clock,
 		CircleAlert,
-	} from "@lucide/svelte";
+    } from "@lucide/svelte";
 
-	const configId = $derived(page.params.id || "");
+    const configId = $derived(page.params.id || "");
     const mainRf = $derived(update.for(configId));
 
-	// Version tracker for re-fetching data after actions
-	let version = $state(0);
-	let isSyncing = $state(false);
-	let syncError = $state<string | null>(null);
+    $effect(() => {
+        if (configId) {
+            recordActiveItem("synchronizations", configId);
+        }
+    });
 
-	let prevIssuesLength = $state(0);
-	$effect(() => {
-		const issues = (mainRf as any).allIssues?.() ?? [];
-		if (issues.length > 0 && prevIssuesLength === 0) {
-			toast.error(m.please_fix_validation());
-		}
-		prevIssuesLength = issues.length;
-	});
+    // Version tracker for re-fetching data after actions
+    let version = $state(0);
+    let isSyncing = $state(false);
+    let syncProgress = $state<string | null>(null);
+    let syncError = $state<string | null>(null);
+    const feedback = useFormValidationFeedback(() => mainRf, {
+        message: () => m.please_fix_validation(),
+    });
 
-	// Derived promises that re-fetch when version changes
-	let configPromise = $derived.by(() => {
-		version;
-		return read(configId);
-	});
+    // Derived promises that re-fetch when version changes
+    let configPromise = $derived.by(() => {
+        version;
+        return read(configId);
+    });
 
-	let operationsPromise = $derived.by(() => {
-		version;
-		return getOperations(configId);
-	});
+    let operationsPromise = $derived.by(() => {
+        version;
+        return getOperations(configId);
+    });
 
-	async function triggerSync() {
-		try {
-			isSyncing = true;
-			syncError = null;
-			await sync(configId);
-			version++; // Trigger re-fetch
-			toast.success(m.sync_completed_successfully());
+    async function triggerBulkSync() {
+        try {
+            isSyncing = true;
+            syncError = null;
+            syncProgress = null;
+
+            const startRes = await startBulkSync(configId);
+            if (startRes.done) {
+                version++;
+                toast.success(m.bulk_sync_completed({ pushed: 0, pulled: startRes.pulled || 0 }));
+                return;
+            }
+
+            let done = false;
+            let lastResult: any = null;
+            while (!done) {
+				const batchRes = await processBulkSyncBatch({
+					configId,
+					operationId: startRes.operationId,
+					batchSize: 10
+				});
+                lastResult = batchRes;
+                done = batchRes.done;
+				syncProgress = m.bulk_sync_progress({
+					current: batchRes.processed,
+					total: batchRes.total
+				});
+            }
+
+            version++;
+            toast.success(m.bulk_sync_completed({
+                pushed: lastResult?.pushed ?? 0,
+                pulled: startRes.pulled ?? 0
+            }));
 		} catch (e: any) {
-			syncError = e.message;
-			toast.error(m.sync_failed() + ": " + e.message);
-		} finally {
-			isSyncing = false;
-		}
-	}
+            syncError = e.message;
+            toast.error(m.bulk_sync_failed() + ": " + (e.message || e));
+        } finally {
+            isSyncing = false;
+            syncProgress = null;
+        }
+    }
 
-	function formatDate(date: Date | null) {
-		if (!date) return m.never();
-		return new Date(date).toLocaleString();
-	}
+    function formatDate(date: Date | null) {
+        if (!date) return m.never();
+        return new Date(date).toLocaleString();
+    }
 
-	function getProviderLabel(providerType: string) {
-		if (providerType === "google-calendar") return "Google Calendar";
-		if (providerType === "microsoft-calendar") return "Microsoft Calendar";
-		return providerType;
-	}
+    function getProviderLabel(providerType: string) {
+        if (providerType === "google-calendar") return "Google Calendar";
+        if (providerType === "microsoft-calendar") return "Microsoft Calendar";
+        if (providerType === "microsoft-contacts") return "Microsoft Contacts";
+        if (providerType === "microsoft-resources") return "Microsoft Resources & Rooms";
+        if (providerType === "email") return "E-Mail (Brevo)";
+        if (providerType === "instagram") return "Instagram";
+        return providerType;
+    }
 
-	function getStatusIcon(status: string) {
-		if (status === "completed") return CircleCheck;
-		if (status === "failed") return CircleX;
-		if (status === "pending") return Clock;
-		return CircleAlert;
-	}
-	function getStatusColor(status: string) {
-		if (status === "completed") return "text-green-600";
-		if (status === "failed") return "text-red-600";
-		if (status === "pending") return "text-yellow-600";
-		return "text-gray-600";
-	}
+    function getStatusIcon(status: string) {
+        if (status === "completed") return CircleCheck;
+        if (status === "failed") return CircleX;
+        if (status === "pending") return Clock;
+        return CircleAlert;
+    }
+    function getStatusColor(status: string) {
+        if (status === "completed") return "text-green-600";
+        if (status === "failed") return "text-red-600";
+        if (status === "pending") return "text-yellow-600";
+        return "text-gray-600";
+    }
 
-	function getOperationLabel(operation: string) {
-		if (operation === "pull") return m.pull();
-		if (operation === "push") return m.push();
-		if (operation === "delete") return m.delete();
-		return operation;
-	}
+    function getOperationLabel(operation: string) {
+        if (operation === "pull") return m.pull();
+        if (operation === "push") return m.push();
+        if (operation === "delete") return m.delete();
+        return operation;
+    }
 
     function formatStatus(status: string) {
         if (status === "completed") return m.completed();
@@ -131,27 +161,34 @@
 
                             <div class="space-y-4">
                                 <!-- Header -->
-                                <div class="bg-white shadow rounded-lg p-6 flex items-start justify-between">
-                                    <div class="flex items-center gap-4">
-                                        <div class="rounded-lg bg-blue-100 p-3">
+                                <div class="bg-white shadow rounded-lg p-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                                    <div class="flex items-center gap-4 min-w-0">
+                                        <div class="rounded-lg bg-blue-100 p-3 shrink-0">
                                             <Calendar class="h-8 w-8 text-blue-600" />
                                         </div>
-                                        <div>
-                                            <h1 class="text-3xl font-bold">
-                                                {getProviderLabel(config.providerType)}
-                                            </h1>
-                                            <p class="text-gray-600">{config.providerId}</p>
+                                        <div class="min-w-0">
+                                            <div class="flex flex-wrap items-center gap-2 sm:gap-3">
+                                                <h1 class="text-2xl sm:text-3xl font-bold">
+                                                    {getProviderLabel(config.providerType)}
+                                                </h1>
+                                                {#if (config.settings as any)?.isDefault === true || (config.settings as any)?.isDefault === 'true' || (config.settings as any)?.isDefault === 1}
+                                                    <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
+                                                        {m.default_shared_target ? m.default_shared_target() : "Default Shared Target"}
+                                                    </span>
+                                                {/if}
+                                            </div>
+                                            <p class="text-gray-600 break-all">{config.providerId}</p>
                                         </div>
                                     </div>
-                                    <div class="flex gap-2">
+                                    <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                                         <AsyncButton
                                             variant="default"
                                             loading={isSyncing}
-                                            loadingLabel={m.syncing()}
-                                            onclick={triggerSync}
+                                            loadingLabel={syncProgress || m.bulk_syncing()}
+                                            onclick={triggerBulkSync}
                                         >
                                             <RefreshCw class="h-4 w-4 mr-2 {isSyncing ? 'animate-spin' : ''}" />
-                                            {m.sync_now()}
+                                            {m.bulk_sync()}
                                         </AsyncButton>
                                         <AsyncButton
                                             variant={config.enabled ? "secondary" : "default"}
@@ -160,7 +197,7 @@
                                             class={config.enabled ? "bg-gray-600 text-white hover:bg-gray-700" : "bg-green-600 text-white hover:bg-green-700"}
                                             onclick={async () => {
                                                 try {
-                                                    const result = await update({ id: configId, enabled: !config.enabled });
+                                                    const result = await (update as any)({ id: configId, enabled: !config.enabled });
                                                     if (result?.error) {
                                                         toast.error(
                                                             result.error.message ||
@@ -188,7 +225,7 @@
                                                     itemName: m.feature_synchronizations_title().toLowerCase(),
                                                 });
                                                 if (success) {
-                                                    await goto("/synchronizations");
+                                                    await goto(getLastListUrl("synchronizations", "/synchronizations"));
                                                 }
                                             }}
                                         >
@@ -216,16 +253,18 @@
                                             })}
                                             class="space-y-4"
                                         >
-                                            <SynchronizationForm
-                                                remoteFunction={mainRf}
-                                                isUpdating={true}
-                                                initialData={config}
-                                            />
+                                            {#key version}
+                                                <SynchronizationForm
+                                                    remoteFunction={mainRf}
+                                                    isUpdating={true}
+                                                    initialData={config}
+                                                />
+                                            {/key}
                                             <div class="flex items-center justify-end gap-3 pt-4">
                                                 <AsyncButton
                                                     type="submit"
                                                     loadingLabel="Saving..."
-                                                    loading={update.pending}
+                                                    loading={mainRf.pending}
                                                 >
                                                     Save Changes
                                                 </AsyncButton>
@@ -291,7 +330,10 @@
                                 {/if}
 
                                 <div class="bg-white shadow rounded-lg p-6 space-y-4">
-                                    <h2 class="text-lg font-semibold mb-4">{m.recent_sync_operations()}</h2>
+                                    <div>
+                                        <h2 class="text-lg font-semibold">{m.recent_sync_operations()}</h2>
+                                        <p class="text-xs text-gray-500 mt-0.5">{m.recent_sync_operations_retention_hint()}</p>
+                                    </div>
                                     {#await operationsPromise}
                                         <div class="flex justify-center py-8">
                                             <RefreshCw class="h-6 w-6 animate-spin text-gray-400" />
@@ -305,11 +347,11 @@
                                                     {@const Icon = getStatusIcon(operation.status)}
                                                     {@const statusColor = getStatusColor(operation.status)}
                                                     <div class="border rounded-lg {operation.status === 'failed' ? 'border-red-200 bg-red-50' : 'border-gray-200 bg-gray-50'}">
-                                                        <div class="flex items-center justify-between p-3">
-                                                            <div class="flex items-center gap-3">
-                                                                <Icon class="h-5 w-5 {statusColor}" />
-                                                                <div>
-                                                                    <div class="font-medium">
+                                                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3">
+                                                            <div class="flex items-center gap-3 min-w-0">
+                                                                <Icon class="h-5 w-5 {statusColor} shrink-0" />
+                                                                <div class="min-w-0">
+                                                                    <div class="font-medium break-words">
                                                                         {getOperationLabel(operation.operation)} {operation.entityType}
                                                                     </div>
                                                                     <div class="text-xs text-gray-500">
@@ -320,7 +362,7 @@
                                                                     </div>
                                                                 </div>
                                                             </div>
-                                                            <div class="text-sm">
+                                                            <div class="text-sm shrink-0">
                                                                 <span class={`font-medium ${statusColor}`}>
                                                                     {formatStatus(operation.status)}
                                                                 </span>
@@ -331,10 +373,56 @@
                                                                 {/if}
                                                             </div>
                                                         </div>
+                                                        <!-- Itemized Room Bookings (Microsoft Resources) -->
+                                                        {#if (operation.results as any)?.roomBookings && (operation.results as any).roomBookings.length > 0}
+                                                            <div class="mx-3 mb-2 p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs">
+                                                                <div class="font-semibold text-blue-900 mb-1.5 flex items-center gap-1.5">
+                                                                    <span>Room Booking Statuses</span>
+                                                                </div>
+                                                                <div class="space-y-1">
+                                                                    {#each (operation.results as any).roomBookings as rb}
+                                                                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px] py-1 border-b border-blue-100 last:border-b-0">
+                                                                            <span class="font-mono text-gray-700 break-all">{rb.roomEmail || rb.roomId}</span>
+                                                                            <div class="flex items-center gap-1.5">
+                                                                                {#if rb.status === "booked"}
+                                                                                    <span class="px-1.5 py-0.2 rounded bg-green-100 text-green-800 font-medium">Booked</span>
+                                                                                {:else if rb.status === "failed"}
+                                                                                    <span class="px-1.5 py-0.2 rounded bg-red-100 text-red-800 font-medium" title={rb.error}>Failed</span>
+                                                                                {:else if rb.status === "unavailable"}
+                                                                                    <span class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-medium">Unavailable</span>
+                                                                                {:else}
+                                                                                    <span class="text-gray-500">{rb.status}</span>
+                                                                                {/if}
+                                                                                {#if rb.error}
+                                                                                    <span class="text-red-600 text-[10px]">({rb.error})</span>
+                                                                                {/if}
+                                                                            </div>
+                                                                        </div>
+                                                                    {/each}
+                                                                </div>
+                                                            </div>
+                                                        {/if}
+
+                                                        <!-- Itemized Errors -->
+                                                        {#if (operation.results as any)?.errors && (operation.results as any).errors.length > 0}
+                                                            <div class="mx-3 mb-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs">
+                                                                <div class="font-semibold text-red-900 mb-1">Item Synchronization Errors:</div>
+                                                                <div class="space-y-1">
+                                                                    {#each (operation.results as any).errors as itemErr}
+                                                                        <div class="text-[11px] text-red-800 border-b border-red-100 last:border-b-0 py-0.5">
+                                                                            <span class="font-mono font-medium">Item {itemErr.itemId}:</span>
+                                                                            <span class="ml-1">{itemErr.error}</span>
+                                                                        </div>
+                                                                    {/each}
+                                                                </div>
+                                                            </div>
+                                                        {/if}
+
+                                                        <!-- General Operation Error -->
                                                         {#if operation.error}
                                                             <div class="mx-3 mb-3 text-sm text-red-700 bg-red-100 p-3 rounded border border-red-200">
                                                                 <div class="font-semibold mb-1">{m.error_details()}</div>
-                                                                <pre class="whitespace-pre-wrap font-mono text-xs">{operation.error}</pre>
+                                                                <pre class="whitespace-pre-wrap font-mono text-xs break-all">{operation.error}</pre>
                                                             </div>
                                                         {/if}
                                                     </div>

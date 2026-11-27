@@ -1,102 +1,171 @@
 import { query } from '$app/server';
 import { db } from '@ac/db';
-import { announcement, announcementTag, announcementContact, tag, announcementLocation, location, contact, contactEmail, contactPhone, contactTag, locationContact, campaign } from '@ac/db';
-import { eq, and, inArray } from '@ac/db';
-import { getOptionalUser, hasAccess, ensureAccess } from '$lib/server/authorization';
+import { announcement, locationContact, eq, inArray } from '@ac/db';
+import { getOptionalUser, hasAccess } from '#lib/server/authorization.js';
+import { error } from '@sveltejs/kit';
 import * as v from 'valibot';
-import { type Announcement } from '@ac/validations';
+import { type Announcement, getCampaignTargetIds } from '@ac/validations';
+import { resolveAnnouncementContactSync, isEmployeeContact, sortContactsByPriority } from '#lib/server/contact-resolution.js';
+import { getCache, setCache, cacheKeys } from '#lib/server/cache/index.js';
+import { sanitizePublicAnnouncement } from '#lib/server/public-sanitization.js';
 
 /**
  * Query: Read an announcement by ID
  * 
  * Access rules:
  * - If announcement is public: anyone can view (but only public-safe fields)
- * - If announcement is private: only authenticated users with 'announcements' access can view
+ * - If announcement is private: only authenticated users with 'announcements' or 'kiosks' access can view
  */
 export const readAnnouncement = query(v.string(), async (announcementId: string): Promise<Announcement | null> => {
+    const user = getOptionalUser();
+    const isAuthorized = Boolean(user && (hasAccess(user, 'announcements') || hasAccess(user, 'kiosks')));
+
+    // 0. Cache check for public viewers / robots
+    if (!isAuthorized) {
+        const cachedPayload = await getCache<{ isPrivate: boolean; data?: Announcement | null }>(cacheKeys.publicAnnouncement(announcementId));
+        if (cachedPayload !== null) {
+            if (cachedPayload.isPrivate) {
+                if (!user) {
+                    error(401, 'Authentication required to view this announcement');
+                }
+                error(403, 'You do not have permission to view this announcement');
+            }
+            return cachedPayload.data ? (sanitizePublicAnnouncement(cachedPayload.data) as any) : null;
+        }
+    }
+
 	// 1. Fetch using Relational Queries for "easier reasoning"
 	const result = await db.query.announcement.findFirst({
 		where: eq(announcement.id, announcementId),
 		with: {
 			locations: { with: { location: true } },
-			contacts: { with: { contact: { with: {
-				emails: true,
-				phones: true,
-				tags: { with: { tag: true } }
-			} } } },
+			contactRoles: { with: { role: true } },
+			contacts: {
+				with: {
+					contact: {
+						with: {
+							emails: true,
+							phones: true,
+							tags: { with: { tag: true } }
+						}
+					}
+				}
+			},
 			tags: { with: { tag: true } },
 			campaign: true,
 		}
 	});
 
-    if (!result) return null;
+    if (!result) {
+        if (!isAuthorized) {
+            await setCache(cacheKeys.publicAnnouncement(announcementId), { isPrivate: false, data: null }, 30);
+        }
+        return null;
+    }
 
     // 2. Check access
-    const user = getOptionalUser();
-    const isAuthorized = user && hasAccess(user, 'announcements');
-
     if (!result.isPublic) {
-        if (!user || !isAuthorized) throw new Error('Unauthorized');
+        if (!isAuthorized) {
+            await setCache(cacheKeys.publicAnnouncement(announcementId), { isPrivate: true }, 300);
+        }
+        if (!user) {
+            error(401, 'Authentication required to view this announcement');
+        }
+        if (!isAuthorized) {
+            error(403, 'You do not have permission to view this announcement');
+        }
     }
 
     // 3. Resolve Primary Contact
-	let resolvedContact = null;
-    const findEmployee = (contacts: any[]) => {
-		return contacts.find(ec => ec.contact.tags.some((ct: any) => ct.tag.name === 'Employee'));
-	};
+    const contactRolesMap = new Map<string, { id: string; name: string; color: string }[]>();
+    for (const cr of (result.contactRoles || [])) {
+        const list = contactRolesMap.get(cr.contactId) || [];
+        if (cr.role) {
+            list.push({ id: cr.role.id, name: cr.role.name, color: cr.role.color });
+        }
+        contactRolesMap.set(cr.contactId, list);
+    }
 
-	let chosenContact = findEmployee(result.contacts);
-	if (!chosenContact && result.contacts.length > 0) {
-		chosenContact = result.contacts[0];
-	}
+    const allContacts = (result.contacts || []).map((c: any) => {
+        const contactObj = c.contact || c;
+        return {
+            ...contactObj,
+            roles: contactRolesMap.get(contactObj.id) || [],
+        };
+    }).filter((c: any) => c && c.id);
 
-    if (chosenContact) {
-		const c = chosenContact.contact;
-		const name = c.displayName || `${c.givenName || ''} ${c.familyName || ''}`.trim();
-		
-		if (!isAuthorized) {
-			const workEmail = c.emails.find((e: any) => e.type === 'work')?.value || '';
-			const workPhone = c.phones.find((p: any) => p.type === 'work')?.value || '';
-			resolvedContact = { name, email: workEmail, phone: workPhone };
-		} else {
-			const primaryEmail = c.emails.find((e: any) => e.primary)?.value || c.emails[0]?.value || '';
-			const primaryPhone = c.phones.find((p: any) => p.primary)?.value || c.phones[0]?.value || '';
-			resolvedContact = { 
-				name, 
-				email: primaryEmail, 
-				phone: primaryPhone,
-				qrCodeDataUrl: c.qrCodePath?.includes('/api/') ? c.qrCodePath : `/api/contacts/${c.id}/qr.png`
-			};
-		}
-	}
+    const sortedContacts = sortContactsByPriority(allContacts);
+
+    const locationContactsMap = new Map<string, any[]>();
+
+    if (allContacts.length === 0) {
+        const neededLocationIds = new Set<string>();
+        for (const l of result.locations || []) {
+            if (!isAuthorized && l.location && !l.location.isPublic) continue;
+            if (l.location?.id) neededLocationIds.add(l.location.id);
+        }
+
+        if (neededLocationIds.size > 0) {
+            const locContactsData = await db.query.locationContact.findMany({
+                where: inArray(locationContact.locationId, Array.from(neededLocationIds)),
+                with: {
+                    contact: {
+                        with: {
+                            emails: true,
+                            phones: true,
+                            tags: { with: { tag: true } }
+                        }
+                    }
+                }
+            });
+            for (const lc of locContactsData) {
+                const list = locationContactsMap.get(lc.locationId) || [];
+                list.push(lc);
+                locationContactsMap.set(lc.locationId, list);
+            }
+        }
+    }
+
+    const locations = (result.locations?.map((l: any) => l.location).filter(Boolean) || []).map((loc: any) => ({
+        ...loc,
+        locationContacts: locationContactsMap.get(loc.id) || []
+    }));
+
+	const resolvedContact = resolveAnnouncementContactSync({
+        ...result,
+        contacts: sortedContacts,
+        locations
+    }, {
+		filterWorkOnly: !isAuthorized,
+		publicOnly: !isAuthorized,
+		includeNonPublic: isAuthorized,
+		fallbackToLocation: true,
+		fallbackToFirst: true
+	});
 
     // 4. Return Data
     if (!isAuthorized) {
-        return {
-            id: result.id,
-            title: result.title,
-            content: result.content,
-            isPublic: result.isPublic,
-            createdAt: result.createdAt.toISOString(),
-            updatedAt: result.updatedAt.toISOString(),
-            tags: result.tags.map(t => ({ id: t.tag.id, name: t.tag.name })),
-            locations: result.locations.filter(l => l.location.isPublic).map(l => l.location),
-            resolvedContact,
-            contactIds: [],
-            locationIds: [],
-            syncIds: [],
-        } as any;
+        const publicAnnouncement = sanitizePublicAnnouncement({
+            ...result,
+            contacts: sortedContacts,
+            locations,
+            resolvedContact
+        });
+
+        await setCache(cacheKeys.publicAnnouncement(announcementId), { isPrivate: false, data: publicAnnouncement }, 3600);
+        return publicAnnouncement;
     }
 
     return {
         ...result,
+        contacts: sortedContacts,
         createdAt: result.createdAt.toISOString(),
         updatedAt: result.updatedAt.toISOString(),
-        tags: result.tags.map(t => ({ id: t.tag.id, name: t.tag.name })),
+        tags: result.tags.map(t => ({ id: t.tag.id, name: t.tag.name, visibility: t.tag.visibility })),
         contactIds: result.contacts.map(c => c.contactId),
         locationIds: result.locations.map(l => l.locationId),
         locations: result.locations.map(l => l.location),
-        syncIds: (result.campaign?.content as any)?.syncIds || [],
+        syncIds: getCampaignTargetIds(result.campaign?.content),
         resolvedContact,
     } as any;
 });

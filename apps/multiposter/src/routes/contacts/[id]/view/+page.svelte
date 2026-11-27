@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { LoadingSection, ErrorSection } from "@ac/ui";
-    import * as m from "$lib/paraglide/messages";
+	import { LoadingSection, ErrorSection, getLastListUrl, recordActiveItem } from "@ac/ui";
+    import * as m from "#lib/paraglide/messages.js";
     import { page } from "$app/state";
-    import { authClient } from "$lib/auth";
+    import { authClient } from "#lib/auth.js";
     import { readContact } from "../read.remote";
-    import Breadcrumb from "$lib/components/ui/Breadcrumb.svelte";
+    import Breadcrumb from "#lib/components/ui/Breadcrumb.svelte";
             import { goto } from "$app/navigation";
     import {
         Mail,
@@ -16,12 +16,18 @@
         Earth,
         Share2,
     } from "@lucide/svelte";
-    import Button from "$lib/components/ui/button/button.svelte";
+    import Button from "#lib/components/ui/button/button.svelte";
     import { onMount } from "svelte";
-    import { parseRoles } from "$lib/authorization";
+    import { parseRoles } from "#lib/authorization.js";
 
     const contactId = page.params.id || "";
     let itemsPromise = $state(readContact(contactId));
+
+    $effect(() => {
+        if (contactId) {
+            recordActiveItem("contacts", contactId);
+        }
+    });
 
     const session = authClient.useSession();
     // Check if the user is authorized to edit
@@ -74,7 +80,7 @@
                     <ErrorSection
                         headline={m.not_found({ item: m.contact() })}
                         message={m.not_found_message({ item: m.contact() })}
-                        href="/contacts"
+                        href={getLastListUrl("contacts", "/contacts")}
                         button={m.back_to_list()}
                     />
                 </div>
@@ -114,9 +120,10 @@
                                         </span>
                                     {/if}
                                     {#if contact.tags && contact.tags.length > 0}
-                                        {#each contact.tags as t}
+                                        {#each contact.tags.filter((t: any) => (t.tag ? t.tag.visibility === 'external' : t.visibility === 'external')) as t}
                                             <span
                                                 class="px-2 py-0.5 bg-indigo-100 text-indigo-800 text-xs font-medium rounded-full flex items-center gap-1"
+                                                style={t.color ? `background-color: ${t.color}15; color: ${t.color};` : undefined}
                                             >
                                                 <TagIcon size={12} />
                                                 {t.name}
@@ -386,7 +393,7 @@
                 <ErrorSection
                     headline={m.error_loading_item({ item: m.contact() })}
                     message={error.message}
-                    href="/contacts"
+                    href={getLastListUrl("contacts", "/contacts")}
                     button={m.back_to_list()}
                 />
             </div>

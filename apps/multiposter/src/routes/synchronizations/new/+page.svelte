@@ -1,14 +1,20 @@
 <script lang="ts">
 	import { create } from "./create.remote";
 	import { goto } from "$app/navigation";
-	import { createSynchronizationSchema } from "$lib/validations/synchronizations";
-	import Breadcrumb from "$lib/components/ui/Breadcrumb.svelte";
-	import Button from "$lib/components/ui/button/button.svelte";
-	import AsyncButton from "$lib/components/ui/AsyncButton.svelte";
+	import { getLastListUrl, useFormValidationFeedback } from "@ac/ui";
+	import * as m from "#lib/paraglide/messages.js";
+	import { createSynchronizationSchema } from "#lib/validations/synchronizations.js";
+	import Breadcrumb from "#lib/components/ui/Breadcrumb.svelte";
+	import Button from "#lib/components/ui/button/button.svelte";
+	import AsyncButton from "#lib/components/ui/AsyncButton.svelte";
 	import { toast } from "svelte-sonner";
-	import SynchronizationForm from "$lib/components/synchronizations/SynchronizationForm.svelte";
+	import SynchronizationForm from "#lib/components/synchronizations/SynchronizationForm.svelte";
 
-	const rf = create.preflight(createSynchronizationSchema);
+	const formId = crypto.randomUUID();
+	const rf = create.for(formId);
+	const feedback = useFormValidationFeedback(() => rf, {
+		message: () => m.please_fix_validation?.() ?? "Please fix validation errors",
+	});
 </script>
 
 <svelte:head>
@@ -27,7 +33,7 @@
 
 	<form
 		class="space-y-4"
-		{...rf.enhance(async ({ submit }) => {
+		{...rf.preflight(createSynchronizationSchema).enhance(async ({ submit }) => {
 				const result: any = await submit();
 				if (result?.error) {
 					toast.error(
@@ -37,7 +43,7 @@
 					return;
 				}
 				toast.success("Calendar synchronization created successfully!");
-				await goto("/synchronizations");
+				await goto(getLastListUrl("synchronizations", "/synchronizations"));
 			})}
 		onkeydown={(event) => {
 			if (event.key === "Enter") {
@@ -57,7 +63,7 @@
 		<div class="flex items-center justify-end gap-3 pt-4">
 			<Button
 				variant="secondary"
-				href="/synchronizations"
+				href={getLastListUrl("synchronizations", "/synchronizations")}
 				size="default"
 			>
 				Cancel
@@ -65,7 +71,7 @@
 			<AsyncButton
 				type="submit"
 				loadingLabel="Creating..."
-				loading={create.pending}
+				loading={rf.pending}
 			>
 				Create Sync
 			</AsyncButton>

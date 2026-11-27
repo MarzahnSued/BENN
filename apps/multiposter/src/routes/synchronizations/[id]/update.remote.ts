@@ -1,10 +1,10 @@
-import { form } from '$app/server';
-import { getAuthenticatedUser, ensureAccess } from '$lib/server/authorization';
+import { form, requested } from '$app/server';
+import { getAuthenticatedUser, ensureAccess } from '#lib/server/authorization.js';
 import { db } from '@ac/db';
-import { syncConfig } from '@ac/db';
+import { syncConfig, decryptSyncCredentials, encryptSyncCredentials } from '@ac/db';
 import { eq, and } from '@ac/db';
-import { updateSynchronizationSchema, type UpdateSynchronizationInput } from '$lib/validations/synchronizations';
-export type { UpdateSynchronizationInput };
+import { updateSynchronizationSchema, normalizeSyncSettings } from '#lib/validations/synchronizations.js';
+import { MicrosoftGraphClient } from '#lib/server/sync/providers/microsoft/index.js';
 import { list as listSynchronizations } from '../list.remote';
 import { readSynchronization as read } from './read.remote';
 
@@ -34,13 +34,29 @@ export const updateSynchronization = form(updateSynchronizationSchema, async (da
 		}
 
 		// Update config
+		const newSettings = input.settings !== undefined
+			? (typeof input.settings === 'string' ? JSON.parse(input.settings) : { ...(existing.settings as any || {}), ...input.settings })
+			: existing.settings;
+
+		if (newSettings) {
+			normalizeSyncSettings(newSettings);
+		}
+
+		const decryptedExistingCredentials = await decryptSyncCredentials(existing.credentials);
+		const plainCredentials = input.credentials !== undefined
+			? (typeof input.credentials === 'string' ? JSON.parse(input.credentials) : { ...(decryptedExistingCredentials || {}), ...input.credentials })
+			: decryptedExistingCredentials;
+		const encryptedCredentials = await encryptSyncCredentials(id, plainCredentials);
+
 		const [updated] = await db
 			.update(syncConfig)
 			.set({
 				name: input.name !== undefined ? input.name : existing.name,
-				enabled: typeof input.enabled === 'string' ? input.enabled === 'true' : !!input.enabled,
+				providerId: input.providerId !== undefined ? input.providerId : (input.name !== undefined ? input.name : existing.providerId),
+				enabled: typeof input.enabled === 'string' ? input.enabled === 'true' : (input.enabled !== undefined ? !!input.enabled : existing.enabled),
 				direction: input.direction !== undefined ? input.direction : existing.direction,
-				settings: input.settings !== undefined ? input.settings : existing.settings,
+				credentials: encryptedCredentials,
+				settings: newSettings,
 				updatedAt: new Date()
 			})
 			.where(eq(syncConfig.id, id))
@@ -50,7 +66,40 @@ export const updateSynchronization = form(updateSynchronizationSchema, async (da
 			throw new Error('Update failed');
 		}
 
+		if (
+			updated.providerType === 'microsoft-calendar' &&
+			(newSettings?.calendarVisibility === 'read' ||
+				newSettings?.calendarVisibility === 'limitedRead' ||
+				newSettings?.calendarVisibility === 'freeBusyRead')
+		) {
+			try {
+				const msClient = new MicrosoftGraphClient();
+				await msClient.initialize({
+					id: updated.id,
+					userId: updated.userId,
+					providerId: updated.providerId ?? 'microsoft',
+					providerType: updated.providerType as any,
+					direction: updated.direction as any,
+					enabled: updated.enabled,
+					credentials: plainCredentials as any,
+					settings: updated.settings as any,
+					createdAt: updated.createdAt,
+					updatedAt: updated.updatedAt
+				});
+				await msClient.ensureOrganizationCalendarPermission(
+					newSettings.calendarVisibility,
+					newSettings.mailboxEmail,
+					newSettings.calendarId
+				);
+			} catch (permErr) {
+				console.warn('[UpdateSync] Could not apply Microsoft calendar organization visibility:', permErr);
+			}
+		}
+
 		read(id).set(updated);
+		try { await requested(listSynchronizations, 20).refreshAll(); } catch { /* ignore */ }
+		void listSynchronizations().refresh();
+		void listSynchronizations({}).refresh();
 
 		console.log('--- updateSynchronization SUCCESS ---');
 		return { success: true, synchronization: updated };

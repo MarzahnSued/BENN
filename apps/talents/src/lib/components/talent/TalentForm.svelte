@@ -16,29 +16,36 @@
         listSystemUsers,
     } from "../../../routes/talents/talents.remote";
     import { createTalent } from "../../../routes/talents/new/create.remote";
-    import { listTalents as listContacts } from "../../../routes/talents/list.remote";
+    import { listContacts } from "../../../routes/contacts/list.remote";
     import { listLocations } from "../../../routes/locations/list.remote";
     import { createLocation } from "../../../routes/locations/new/create.remote";
     import { updateLocation } from "../../../routes/locations/[id]/update.remote";
-    import { deleteLocation } from "../../../routes/locations/[id]/delete.remote";
+    import { readLocation } from "../../../routes/locations/[id]/read.remote";
     import { listTags as listTagsRemote } from "../../../routes/tags/list.remote";
     import { createTag as createTagRemote } from "../../../routes/tags/new/create.remote";
     import { updateTag as updateTagRemote } from "../../../routes/tags/[id]/update.remote";
-    import { deleteTag as deleteTagRemote } from "../../../routes/tags/[id]/delete.remote";
     import {
         unifiedTalentSchema,
         createLocationSchema,
         updateLocationSchema,
         createTalentSchema,
+        PIPELINE_STAGES,
     } from "@ac/validations";
+    import { listJobPostings } from "../../../routes/recruitment/recruitment.remote";
+    import SyncCheckboxBlock from "#lib/components/sync/SyncCheckboxBlock.svelte";
     import {
         Button,
         AsyncButton,
         ContactFields,
+        ContactManager,
         EntityManager,
         LocationForm,
-        handleDelete,
+        matchContactSearch,
+        getLastListUrl,
+        useFormValidationFeedback,
     } from "@ac/ui";
+    import * as m from "#lib/paraglide/messages.js";
+    import { getLocationFilterGroups, getTalentFilterGroups, getContactFilterGroups } from "#lib/filters/index.js";
 
     interface Props {
         initialData?: any;
@@ -58,12 +65,13 @@
         remoteFunction = upsertTalent,
     }: Props = $props();
 
+    const effectiveCancelHref = $derived(getLastListUrl("talents", cancelHref));
+
     const rf = $derived(remoteFunction);
 
     const listTagsHandle = listTagsRemote;
     const createTagHandle = createTagRemote;
     const updateTagHandle = updateTagRemote;
-    const deleteTagHandle = deleteTagRemote;
 
     const d = (val: any, def: any) =>
         val === undefined || val === null ? def : val;
@@ -97,7 +105,10 @@
     let relations = $state<any[]>(getInitial("contact.relations", []));
     // svelte-ignore state_referenced_locally
     let tagsInput = $state(
-        (getInitial("contact.tags", []) as string[]).join(", "),
+        (getInitial("contact.tags", []) as any[])
+            .map((t: any) => (typeof t === "string" ? t : (t?.tag?.name || t?.name)))
+            .filter(Boolean)
+            .join(", "),
     );
     // svelte-ignore state_referenced_locally
     let locationIds = $state<string[]>(
@@ -140,6 +151,9 @@
     let talentData = $state({
         id: talentId || d(initialData?.id, undefined),
         status: d(initialData?.status, "applicant"),
+        pipelineStage: d(initialData?.pipelineStage, "applied"),
+        jobPostingId: d(initialData?.jobPostingId, ""),
+        department: d(initialData?.department || initialData?.contact?.department, ""),
         jobTitle: d(initialData?.jobTitle, ""),
         salaryExpectation: d(initialData?.salaryExpectation, ""),
         availabilityDate: d(
@@ -153,6 +167,9 @@
         source: d(initialData?.source, ""),
         internalNotes: d(initialData?.internalNotes, ""),
     });
+
+    const jobPostingsQuery = listJobPostings({});
+    const jobPostings = $derived(jobPostingsQuery.current?.data ?? []);
 
     // Track selected contact for EntityManager list
     // svelte-ignore state_referenced_locally
@@ -210,7 +227,8 @@
                 : [];
 
         tagsInput = (c.tags || [])
-            .map((t: any) => (typeof t === "string" ? t : t.name))
+            .map((t: any) => (typeof t === "string" ? t : (t?.tag?.name || t?.name)))
+            .filter(Boolean)
             .join(", ");
 
         locationIds = (c.locationAssociations || []).map(
@@ -319,11 +337,6 @@
             }
         }
     }
-
-    import * as m from "$lib/paraglide/messages";
-
-
-
     let prevIssuesLength = $state(0);
     function handleStatusChange(newStatus: string) {
         if (newStatus === "hired" && talentData.id) {
@@ -331,12 +344,8 @@
             talentData.onboardingStatus = "not_started";
         }
     }
-    $effect(() => {
-        const issues = (rf as any)?.allIssues?.() ?? [];
-        if (issues.length > 0 && prevIssuesLength === 0) {
-            toast.error(m.please_fix_validation());
-        }
-        prevIssuesLength = issues.length;
+    const feedback = useFormValidationFeedback(() => rf, {
+        message: () => m.please_fix_validation(),
     });
 </script>
 
@@ -354,18 +363,26 @@
             }
             toast.success(talentId ? m.talent_updated() : m.talent_registered());
             if (onSuccess) onSuccess(result);
-            else goto(cancelHref);
+            else goto(effectiveCancelHref);
         } catch (error: any) {
             toast.error(error.message || m.something_went_wrong());
         }
     })}
 >
     <!-- RPC-based hidden inputs with {#if} guards as requested by USER -->
-    {#if rf?.fields?.talent?.fields?.id && (talentId || talentData.id)}
+    {#if rf?.fields?.talent?.id && (talentId || talentData.id)}
         <input
-            {...rf.fields.talent.fields.id.as(
+            {...rf.fields.talent.id.as(
                 "hidden",
                 talentId || talentData.id,
+            )}
+        />
+    {/if}
+    {#if rf?.fields?.talent?.contactId && contactData.id}
+        <input
+            {...rf.fields.talent.contactId.as(
+                "hidden",
+                contactData.id,
             )}
         />
     {/if}
@@ -395,9 +412,9 @@
                             >
                                 <Briefcase size={16} class="text-gray-400" />
                             </div>
-                            {#if rf?.fields?.talent?.fields?.jobTitle}
+                            {#if rf?.fields?.talent?.jobTitle}
                                 <input
-                                    {...rf.fields.talent.fields.jobTitle.as(
+                                    {...rf.fields.talent.jobTitle.as(
                                         "text",
                                     )}
                                     bind:value={talentData.jobTitle}
@@ -414,9 +431,9 @@
                             class="block text-sm font-medium text-gray-700"
                             >{m.status()}</label
                         >
-                        {#if rf?.fields?.talent?.fields?.status}
+                        {#if rf?.fields?.talent?.status}
                             <select
-                                {...rf.fields.talent.fields.status.as("select")}
+                                {...rf.fields.talent.status.as("select")}
                                 bind:value={talentData.status}
                                 onchange={(e) =>
                                     handleStatusChange(e.currentTarget.value)}
@@ -442,9 +459,9 @@
                             >
                                 <DollarSign size={16} class="text-gray-400" />
                             </div>
-                            {#if rf?.fields?.talent?.fields?.salaryExpectation}
+                            {#if rf?.fields?.talent?.salaryExpectation}
                                 <input
-                                    {...rf.fields.talent.fields.salaryExpectation.as("text")}
+                                    {...rf.fields.talent.salaryExpectation.as("text")}
                                     bind:value={talentData.salaryExpectation}
                                     placeholder="e.g. 85,000"
                                     class="pl-10 block w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -459,10 +476,10 @@
                             class="block text-sm font-medium text-gray-700"
                             >{m.availability()}</label
                         >
-                        {#if rf?.fields?.talent?.fields?.availabilityDate}
+                        {#if rf?.fields?.talent?.availabilityDate}
                             <input
                                 type="date"
-                                {...rf.fields.talent.fields.availabilityDate.as(
+                                {...rf.fields.talent.availabilityDate.as(
                                     "date",
                                 )}
                                 bind:value={talentData.availabilityDate}
@@ -477,15 +494,73 @@
                             class="block text-sm font-medium text-gray-700"
                             >{m.onboarding()}</label
                         >
-                        {#if rf?.fields?.talent?.fields?.onboardingStatus}
+                        {#if rf?.fields?.talent?.onboardingStatus}
                             <input
-                                {...rf.fields.talent.fields.onboardingStatus.as(
+                                {...rf.fields.talent.onboardingStatus.as(
                                     "text",
                                 )}
                                 bind:value={talentData.onboardingStatus}
                                 placeholder="Status..."
                                 class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
                             />
+                        {/if}
+                    </div>
+
+                    <div>
+                        <label
+                            for="pipelineStage"
+                            class="block text-sm font-medium text-gray-700"
+                            >Pipeline-Phase (Hiring Stage)</label
+                        >
+                        {#if rf?.fields?.talent?.pipelineStage}
+                            <select
+                                id="pipelineStage"
+                                {...rf.fields.talent.pipelineStage.as("select")}
+                                bind:value={talentData.pipelineStage}
+                                class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500"
+                            >
+                                {#each PIPELINE_STAGES as st (st.id)}
+                                    <option value={st.id}>{st.labelDe} ({st.labelEn})</option>
+                                {/each}
+                            </select>
+                        {/if}
+                    </div>
+
+                    <div>
+                        <label
+                            for="department"
+                            class="block text-sm font-medium text-gray-700"
+                            >Fachbereich / Abteilung</label
+                        >
+                        {#if rf?.fields?.talent?.department}
+                            <input
+                                id="department"
+                                {...rf.fields.talent.department.as("text")}
+                                bind:value={talentData.department}
+                                placeholder="z.B. Soziale Arbeit & Beratung"
+                                class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            />
+                        {/if}
+                    </div>
+
+                    <div class="md:col-span-2">
+                        <label
+                            for="jobPostingId"
+                            class="block text-sm font-medium text-gray-700"
+                            >Verknüpfte Stellenausschreibung (Job Role)</label
+                        >
+                        {#if rf?.fields?.talent?.jobPostingId}
+                            <select
+                                id="jobPostingId"
+                                {...rf.fields.talent.jobPostingId.as("select")}
+                                bind:value={talentData.jobPostingId}
+                                class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500"
+                            >
+                                <option value="">— Keine Stellenausschreibung verknüpft —</option>
+                                {#each jobPostings as jp (jp.id)}
+                                    <option value={jp.id}>{jp.title} ({jp.department})</option>
+                                {/each}
+                            </select>
                         {/if}
                     </div>
                 </div>
@@ -500,9 +575,9 @@
                     <FileText size={20} class="text-gray-500" />
                     {m.internal_notes()}
                 </h3>
-                {#if rf?.fields?.talent?.fields?.internalNotes}
+                {#if rf?.fields?.talent?.internalNotes}
                     <textarea
-                        {...rf.fields.talent.fields.internalNotes.as("textarea")}
+                        {...rf.fields.talent.internalNotes.as("textarea")}
                         bind:value={talentData.internalNotes}
                         rows="4"
                         placeholder={m.private_notes_placeholder()}
@@ -512,112 +587,112 @@
             </div>
         </div>
 
-    {#if rf?.fields?.contact?.fields}
-        {#if contactData.id && rf.fields.contact.fields.id}
+    {#if rf?.fields?.contact}
+        {#if contactData.id && rf.fields.contact.id}
             <input
-                {...rf.fields.contact.fields.id.as("hidden", contactData.id)}
+                {...rf.fields.contact.id.as("hidden", contactData.id)}
             />
         {/if}
-        {#if contactData.displayName && rf.fields.contact.fields.displayName}
+        {#if contactData.displayName && rf.fields.contact.displayName}
             <input
-                {...rf.fields.contact.fields.displayName.as(
+                {...rf.fields.contact.displayName.as(
                     "hidden",
                     contactData.displayName,
                 )}
             />
         {/if}
-        {#if contactData.givenName && rf.fields.contact.fields.givenName}
+        {#if contactData.givenName && rf.fields.contact.givenName}
             <input
-                {...rf.fields.contact.fields.givenName.as(
+                {...rf.fields.contact.givenName.as(
                     "hidden",
                     contactData.givenName,
                 )}
             />
         {/if}
-        {#if contactData.familyName && rf.fields.contact.fields.familyName}
+        {#if contactData.familyName && rf.fields.contact.familyName}
             <input
-                {...rf.fields.contact.fields.familyName.as(
+                {...rf.fields.contact.familyName.as(
                     "hidden",
                     contactData.familyName,
                 )}
             />
         {/if}
-        {#if contactData.middleName && rf.fields.contact.fields.middleName}
+        {#if contactData.middleName && rf.fields.contact.middleName}
             <input
-                {...rf.fields.contact.fields.middleName.as(
+                {...rf.fields.contact.middleName.as(
                     "hidden",
                     contactData.middleName,
                 )}
             />
         {/if}
-        {#if contactData.honorificPrefix && rf.fields.contact.fields.honorificPrefix}
+        {#if contactData.honorificPrefix && rf.fields.contact.honorificPrefix}
             <input
-                {...rf.fields.contact.fields.honorificPrefix.as(
+                {...rf.fields.contact.honorificPrefix.as(
                     "hidden",
                     contactData.honorificPrefix,
                 )}
             />
         {/if}
-        {#if contactData.honorificSuffix && rf.fields.contact.fields.honorificSuffix}
+        {#if contactData.honorificSuffix && rf.fields.contact.honorificSuffix}
             <input
-                {...rf.fields.contact.fields.honorificSuffix.as(
+                {...rf.fields.contact.honorificSuffix.as(
                     "hidden",
                     contactData.honorificSuffix,
                 )}
             />
         {/if}
-        {#if contactData.birthday && rf.fields.contact.fields.birthday}
+        {#if contactData.birthday && rf.fields.contact.birthday}
             <input
-                {...rf.fields.contact.fields.birthday.as(
+                {...rf.fields.contact.birthday.as(
                     "hidden",
                     contactData.birthday,
                 )}
             />
         {/if}
-        {#if contactData.gender && rf.fields.contact.fields.gender}
+        {#if contactData.gender && rf.fields.contact.gender}
             <input
-                {...rf.fields.contact.fields.gender.as(
+                {...rf.fields.contact.gender.as(
                     "hidden",
                     contactData.gender,
                 )}
             />
         {/if}
-        {#if contactData.company && rf.fields.contact.fields.company}
+        {#if contactData.company && rf.fields.contact.company}
             <input
-                {...rf.fields.contact.fields.company.as(
+                {...rf.fields.contact.company.as(
                     "hidden",
                     contactData.company,
                 )}
             />
         {/if}
-        {#if contactData.role && rf.fields.contact.fields.role}
+        {#if contactData.role && rf.fields.contact.role}
             <input
-                {...rf.fields.contact.fields.role.as(
+                {...rf.fields.contact.role.as(
                     "hidden",
                     contactData.role,
                 )}
             />
         {/if}
-        {#if contactData.department && rf.fields.contact.fields.department}
+        {#if contactData.department && rf.fields.contact.department}
             <input
-                {...rf.fields.contact.fields.department.as(
+                {...rf.fields.contact.department.as(
                     "hidden",
                     contactData.department,
                 )}
             />
         {/if}
     {/if}
-    {#if contactData.notes}
+    {#if contactData.notes && rf?.fields?.contact?.notes}
         <input
-            {...rf.fields.contact.fields.notes.as(
+            {...rf.fields.contact.notes.as(
                 "hidden",
                 contactData.notes,
             )}
         />
     {/if}
-    {#if contactData.isPublic}
+    {#if contactData.isPublic && rf?.fields?.contact?.isPublic}
         <input
-            {...rf.fields.contact.fields.isPublic.as(
+            {...rf.fields.contact.isPublic.as(
                 "hidden",
                 contactData.isPublic,
             )}
@@ -666,131 +741,30 @@
                     <User size={20} class="text-indigo-500" />
                     {m.contacts()}
                 </h3>
-                <EntityManager
-                    title="Contact"
+                <ContactManager
+                    title={m.contacts()}
                     icon={User}
                     mode="embedded"
                     singleSelect
+                    filters={getContactFilterGroups(m)}
                     initialItems={selectedContactList}
                     listItemsRemote={listContacts}
                     onchange={(_ids: string[], items: any[]) => {
-                        if (items.length > 0) {
+                        if (items && items.length > 0) {
                             handleContactSelect(items[0]);
                         } else {
                             clearContactSelection();
                         }
                     }}
-                    createRemote={createTalent}
-                    createSchema={createTalentSchema}
+                    showQuickCreateButton={false}
                     linkItemLabel={m.search_existing()}
                     associatedItemLabel={m.selected_contact()}
                     searchPlaceholder={m.search_contacts_placeholder()}
                     noItemsLabel={m.no_contact_selected()}
-                    searchPredicate={(item: any, term: string) =>
-                        item.displayName
-                            ?.toLowerCase()
-                            .includes(term.toLowerCase()) ||
-                        item.givenName
-                            ?.toLowerCase()
-                            .includes(term.toLowerCase()) ||
-                        item.familyName
-                            ?.toLowerCase()
-                            .includes(term.toLowerCase())}
-                >
-                    {#snippet renderItemLabel(item: any)}
-                        <div class="flex flex-col">
-                            <span class="text-sm font-medium"
-                                >{item.displayName}</span
-                            >
-                            {#if item.emails?.[0]}
-                                <span class="text-xs text-gray-500"
-                                    >{item.emails[0].value}</span
-                                >
-                            {/if}
-                        </div>
-                    {/snippet}
+                    searchPredicate={matchContactSearch}
+                    {m}
+                />
 
-                    {#snippet renderForm({
-                        remoteFunction: crf,
-                        schema,
-                        initialData: formData,
-                        onSuccess: os,
-                        onCancel: oc,
-                    }: any)}
-                        <form
-                            {...crf.preflight(schema).enhance(async ({ submit }: { submit: any }) => {
-                                try {
-                                    const result = await submit();
-                                    if (result && result.success !== false) {
-                                        os(result.data);
-                                    } else {
-                                        toast.error(
-                                            result?.error || "Failed to create contact"
-                                        );
-                                    }
-                                } catch (err) {
-                                    console.error("[TalentForm] Contact Quick Create Error:", err);
-                                    toast.error("An unexpected error occurred");
-                                }
-                            })}
-                            class="p-4 space-y-4"
-                        >
-                            <ContactFields
-                                bind:contactData
-                                bind:emails
-                                bind:phones
-                                bind:relations
-                                bind:tagsInput
-                                bind:locationIds
-                                bind:addresses
-                                listContactsRemote={async () => {
-                                    const res = await listContacts();
-                                    return res.data;
-                                }}
-                                rf={crf}
-                                onEmailChange={tryAutoLink}
-                                listTagsRemote={listTagsHandle}
-                                createTagRemote={createTagHandle}
-                                deleteTagRemote={deleteTagHandle}
-                                updateTagRemote={updateTagHandle}
-                                initialTags={getInitial("contact.tags", [])}
-                            />
-
-                            <!-- Hidden fields for the remote function payload -->
-                            {#if crf.fields?.contact}
-                                <input {...crf.fields.contact.as("hidden", contactData)} />
-                            {/if}
-                            {#if crf.fields?.emailsJson}
-                                <input {...crf.fields.emailsJson.as("hidden", JSON.stringify(emails))} />
-                            {/if}
-                            {#if crf.fields?.phonesJson}
-                                <input {...crf.fields.phonesJson.as("hidden", JSON.stringify(phones))} />
-                            {/if}
-                            {#if crf.fields?.relationsJson}
-                                <input {...crf.fields.relationsJson.as("hidden", JSON.stringify(relations))} />
-                            {/if}
-                            {#if crf.fields?.tagsJson}
-                                <input {...crf.fields.tagsJson.as("hidden", JSON.stringify(tagsInput.split(",").map(t => t.trim()).filter(Boolean)))} />
-                            {/if}
-                            {#if crf.fields?.addressesJson}
-                                <input {...crf.fields.addressesJson.as("hidden", JSON.stringify(addresses))} />
-                            {/if}
-                            {#if crf.fields?.locationIdsJson}
-                                <input {...crf.fields.locationIdsJson.as("hidden", JSON.stringify(locationIds))} />
-                            {/if}
-
-                            <div class="flex justify-end gap-2 pt-4 border-t">
-                                <Button variant="outline" type="button" onclick={oc}>{m.cancel()}</Button>
-                                <AsyncButton
-                                    type="submit"
-                                    loading={crf.pending}
-                                >
-                                    {m.create_contact()}
-                                </AsyncButton>
-                            </div>
-                        </form>
-                    {/snippet}
-                </EntityManager>
 
                 <div class="mt-6 pt-6 border-t border-gray-100 space-y-4">
                     <h3
@@ -806,6 +780,7 @@
                         title={m.locations()}
                         icon={MapPin}
                         mode="embedded"
+                        filters={getLocationFilterGroups(m)}
                         initialItems={allLocations.filter((l) =>
                             locationIds.includes(l.id),
                         )}
@@ -817,14 +792,7 @@
                         createSchema={createLocationSchema}
                         updateRemote={updateLocation}
                         updateSchema={updateLocationSchema}
-                        getFormData={(l: any) => l}
-                        deleteItemRemote={async (ids: string[]) => {
-                            return await handleDelete({
-                                ids,
-                                deleteFn: deleteLocation,
-                                itemName: "location",
-                            });
-                        }}
+                        readItemRemote={readLocation}
                         searchPredicate={(item: any, term: string) =>
                             item.name
                                 .toLowerCase()
@@ -859,6 +827,15 @@
                         {/snippet}
                     </EntityManager>
                 </div>
+
+                {#if rf?.fields?.talent?.syncIds}
+                    <div class="mt-6 pt-6 border-t border-gray-100">
+                        <SyncCheckboxBlock
+                            syncFieldConfig={rf.fields.talent.syncIds}
+                            initialSelectedIds={initialData?.syncIds || []}
+                        />
+                    </div>
+                {/if}
             </div>
         </div>
     </div>
@@ -870,7 +847,7 @@
     >
         <Button
             variant="outline"
-            onclick={() => (onCancel ? onCancel() : goto(cancelHref))}
+            onclick={() => (onCancel ? onCancel() : goto(effectiveCancelHref))}
             >{m.cancel()}</Button
         >
         <AsyncButton type="submit" loading={rf.pending}

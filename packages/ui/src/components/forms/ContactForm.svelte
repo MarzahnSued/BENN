@@ -1,12 +1,16 @@
 <script lang="ts">
     import { goto } from "$app/navigation";
+    import { getLastListUrl } from "../../utils/listNavigation.js";
 
     import { toast } from "svelte-sonner";
     import { type Snippet } from "svelte";
 
-    import Button from "../button/button.svelte";
+    import { Button } from "../button/index.js";
+    // @ts-ignore
     import AsyncButton from "../AsyncButton.svelte";
+    // @ts-ignore
     import ContactFields from "./ContactFields.svelte";
+    import { useFormValidationFeedback } from "../../hooks/formValidationFeedback.svelte.ts";
 
     export interface Props {
         initialData?: any;
@@ -17,12 +21,14 @@
         onCancel?: () => void;
         cancelHref?: string;
         contactId?: string;
+        isUpdating?: boolean;
         loading?: boolean;
 
         tags?: string[];
 
         // Injected dependencies to keep it shared
         listContactsRemote: (input?: any) => Promise<any>;
+        checkDuplicateRemote?: (input: { emails?: string[]; phones?: string[]; excludeContactId?: string }) => Promise<{ matches: Array<{ id: string; displayName: string; matchedBy: string[] }> }>;
         // Optional snippet for additional sections
         children?: Snippet<[{ onLocationsChange: (ids: string[]) => void }]>;
 
@@ -42,6 +48,8 @@
             notes?: string;
             isPublicLabel?: string;
             isPublicDescription?: string;
+            notifyOnChangesLabel?: string;
+            notifyOnChangesDescription?: string;
             tagsPlaceholder?: string;
             relations?: string;
             contactSearchPlaceholder?: string;
@@ -79,6 +87,7 @@
         createTagRemote?: any;
         deleteTagRemote?: any;
         updateTagRemote?: any;
+        readTagRemote?: any;
         createTagSchema?: any;
         updateTagSchema?: any;
         m?: any;
@@ -92,8 +101,10 @@
         onCancel,
         cancelHref = "/contacts",
         contactId,
+        isUpdating = false,
         loading = false,
         listContactsRemote,
+        checkDuplicateRemote = undefined,
         children,
         tags = $bindable(),
         labels,
@@ -103,9 +114,12 @@
         createTagRemote,
         deleteTagRemote,
         updateTagRemote,
+        readTagRemote,
         createTagSchema,
         updateTagSchema,
     }: Props = $props();
+
+    const effectiveCancelHref = $derived(getLastListUrl("contacts", cancelHref ?? "/contacts"));
 
     const i18n = $derived({
         saveContact: labels?.saveContact ?? "Save Contact",
@@ -119,13 +133,8 @@
             "Please fix the validation errors in the form.",
     });
 
-    let prevIssuesLength = $state(0);
-    $effect(() => {
-        const issues = (remoteFunction as any)?.allIssues?.() ?? [];
-        if (issues.length > 0 && prevIssuesLength === 0) {
-            toast.error(i18n.pleaseFixValidation);
-        }
-        prevIssuesLength = issues.length;
+    const feedback = useFormValidationFeedback(() => remoteFunction, {
+        message: () => i18n.pleaseFixValidation,
     });
 
     const d = (val: any, def: any) =>
@@ -133,54 +142,56 @@
 
     // svelte-ignore state_referenced_locally
     let locationIds = $state<string[]>(
-        (initialData?.locationAssociations || []).map(
+        (initialData?.locationIds || (initialData?.locationAssociations ?? initialData?.contact?.locationAssociations ?? []).map(
             (la: any) => la.locationId || la.location?.id,
-        ),
+        )).filter(Boolean),
     );
     const locationIdsJson = $derived(JSON.stringify(locationIds));
 
     // svelte-ignore state_referenced_locally
     let contactData = $state({
-        displayName: d(initialData.contact?.displayName, ""),
-        givenName: d(initialData.contact?.givenName, ""),
-        familyName: d(initialData.contact?.familyName, ""),
-        middleName: d(initialData.contact?.middleName, ""),
-        honorificPrefix: d(initialData.contact?.honorificPrefix, ""),
-        honorificSuffix: d(initialData.contact?.honorificSuffix, ""),
-        company: d(initialData.contact?.company, ""),
-        role: d(initialData.contact?.role, ""),
-        department: d(initialData.contact?.department, ""),
-        gender: d(initialData.contact?.gender, ""),
+        displayName: d(initialData.displayName ?? initialData.contact?.displayName, ""),
+        givenName: d(initialData.givenName ?? initialData.contact?.givenName, ""),
+        familyName: d(initialData.familyName ?? initialData.contact?.familyName, ""),
+        middleName: d(initialData.middleName ?? initialData.contact?.middleName, ""),
+        honorificPrefix: d(initialData.honorificPrefix ?? initialData.contact?.honorificPrefix, ""),
+        honorificSuffix: d(initialData.honorificSuffix ?? initialData.contact?.honorificSuffix, ""),
+        company: d(initialData.company ?? initialData.contact?.company, ""),
+        role: d(initialData.role ?? initialData.contact?.role, ""),
+        department: d(initialData.department ?? initialData.contact?.department, ""),
+        gender: d(initialData.gender ?? initialData.contact?.gender, ""),
         birthday: d(
-            initialData.contact?.birthday
-                ? initialData.contact.birthday instanceof Date
-                    ? initialData.contact.birthday.toISOString().split("T")[0]
-                    : String(initialData.contact.birthday).split("T")[0]
+            (initialData.birthday ?? initialData.contact?.birthday)
+                ? (initialData.birthday ?? initialData.contact.birthday) instanceof Date
+                    ? (initialData.birthday ?? initialData.contact.birthday).toISOString().split("T")[0]
+                    : String(initialData.birthday ?? initialData.contact.birthday).split("T")[0]
                 : "",
             "",
         ),
-        notes: d(initialData.contact?.notes, ""),
-        isPublic: d(initialData.contact?.isPublic, false),
+        notes: d(initialData.notes ?? initialData.contact?.notes, ""),
+        isPublic: d(initialData.isPublic ?? initialData.contact?.isPublic, false),
+        notifyOnChanges: d(initialData.notifyOnChanges ?? initialData.contact?.notifyOnChanges, false),
     });
 
     // svelte-ignore state_referenced_locally
-    let emails = $state([...d(initialData.emails, [])]);
+    let emails = $state([...d(initialData.emails ?? initialData.contact?.emails, [])]);
     // svelte-ignore state_referenced_locally
-    let phones = $state([...d(initialData.phones, [])]);
+    let phones = $state([...d(initialData.phones ?? initialData.contact?.phones, [])]);
     // svelte-ignore state_referenced_locally
-    let relations = $state([...d(initialData.relations, [])]);
+    let relations = $state([...d(initialData.relations ?? initialData.contact?.relations, [])]);
     // svelte-ignore state_referenced_locally
-    let addresses = $state([...d(initialData.addresses, [])]);
+    let addresses = $state([...d(initialData.addresses ?? initialData.contact?.addresses, [])]);
     // svelte-ignore state_referenced_locally
     let tagsInput = $state(
-        (initialData.tags || tags || [])
+        (initialData.tags ?? initialData.contact?.tags ?? tags ?? [])
             .map((t: any) => t.name || t)
             .join(", ") || (!contactId ? "Customer" : ""),
     );
 
     $effect(() => {
-        if (initialData.tags) {
-            tagsInput = initialData.tags
+        const currentTags = initialData.tags ?? initialData.contact?.tags;
+        if (currentTags) {
+            tagsInput = currentTags
                 .map((t: any) => t.name || t)
                 .join(", ");
         }
@@ -200,6 +211,41 @@
                 .filter(Boolean),
         ),
     );
+
+    let duplicateMatches = $state<Array<{ id: string; displayName: string; matchedBy: string[] }>>([]);
+    $effect(() => {
+        const checker = checkDuplicateRemote;
+        if (!checker) {
+            duplicateMatches = [];
+            return;
+        }
+        const emailVals = emails.map((e: any) => (e?.value ?? "").trim()).filter(Boolean);
+        const phoneVals = phones.map((p: any) => (p?.value ?? "").trim()).filter((p: string) => p.replace(/\D/g, "").length >= 4);
+        if (emailVals.length === 0 && phoneVals.length === 0) {
+            duplicateMatches = [];
+            return;
+        }
+        let cancelled = false;
+        const timer = setTimeout(() => {
+            void checker({
+                emails: emailVals,
+                phones: phoneVals,
+                excludeContactId: contactId || undefined,
+            })
+                .then((res) => {
+                    if (!cancelled) {
+                        duplicateMatches = res?.matches ?? [];
+                    }
+                })
+                .catch(() => {
+                    if (!cancelled) duplicateMatches = [];
+                });
+        }, 350);
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    });
 
     const prefix = $derived(contactId ? "data.contact" : "contact");
 
@@ -298,7 +344,7 @@
 
                 toast.success(i18n.successfullySaved);
                 if (onSuccess) onSuccess(result);
-                else goto(cancelHref);
+                else goto(effectiveCancelHref);
             } catch (error: any) {
                 toast.error(error.message || i18n.errorSomethingWentWrong);
             }
@@ -375,9 +421,10 @@
         {createTagRemote}
         {deleteTagRemote}
         {updateTagRemote}
+        {readTagRemote}
         {createTagSchema}
         {updateTagSchema}
-        initialTags={initialData.tags || []}
+        initialTags={initialData.tags ?? initialData.contact?.tags ?? []}
     />
 
     {#if children}
@@ -396,13 +443,38 @@
         />
     {/if}
 
+    {#if duplicateMatches.length > 0}
+        <div class="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 space-y-1.5">
+            <p class="font-semibold">
+                {m?.duplicate_contact_warning
+                    ? m.duplicate_contact_warning({
+                          name: duplicateMatches[0].displayName,
+                          matchedBy: duplicateMatches[0].matchedBy.join(", "),
+                      })
+                    : `Possible duplicate contact found: ${duplicateMatches[0].displayName} (matched by ${duplicateMatches[0].matchedBy.join(", ")}).`}
+            </p>
+            <div class="flex flex-wrap gap-2">
+                {#each duplicateMatches as match (match.id)}
+                    <a
+                        href={`/contacts/${match.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="inline-flex items-center gap-1 text-xs font-medium text-amber-800 underline hover:text-amber-950"
+                    >
+                        {match.displayName} ({match.matchedBy.join(", ")})
+                    </a>
+                {/each}
+            </div>
+        </div>
+    {/if}
+
     <div class="flex justify-end gap-3 pt-6 border-t">
         {#if onCancel}
             <Button variant="secondary" type="button" onclick={onCancel}
                 >{i18n.cancel}</Button
             >
         {:else}
-            <Button href={cancelHref} variant="secondary" type="button"
+            <Button href={effectiveCancelHref} variant="secondary" type="button"
                 >{i18n.cancel}</Button
             >
         {/if}

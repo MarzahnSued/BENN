@@ -5,12 +5,17 @@ import type {
 	ProviderType,
 	SyncDirection
 } from '../types';
-import { env } from '$env/dynamic/private';
-import { db } from '@ac/db';
-import { syncMapping } from '@ac/db';
-import { eq, and } from '@ac/db';
+
+import {
+	WP_EVENTS_CALENDAR_BASE_URL,
+	WP_EVENTS_CALENDAR_USERNAME,
+	WP_EVENTS_CALENDAR_APP_PASSWORD,
+	BETTER_AUTH_URL
+} from '$app/env/private';
+
 import crypto from 'crypto';
 import { parsePricing } from '../utils/pricing';
+import { formatProviderDescription } from '../utils/signup';
 
 /**
  * WordPress The Events Calendar sync provider implementation
@@ -22,20 +27,32 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 	readonly supportsWebhooks = false;
 	readonly supportedDirections: SyncDirection[] = ['push'];
 	readonly supportedEntityTypes: ('event' | 'announcement')[] = ['event'];
-
+	readonly supportsNativeRecurrence = false;
+	readonly supportsNativeSignUp = false;
 
 	private config?: SyncConfig;
 	private baseUrl = '';
 	private username = '';
 	private applicationPassword = '';
 
+	// In-memory caches to prevent redundant REST API calls during sync runs
+	private venueCache = new Map<string, number>();
+	private organizerCache = new Map<string, number>();
+	private tagCache = new Map<string, number>();
+	private imageCache = new Map<string, { id: number; url: string; isNew?: boolean }>();
+
 	async initialize(config: SyncConfig): Promise<void> {
 		this.config = config;
+		this.venueCache.clear();
+		this.organizerCache.clear();
+		this.tagCache.clear();
+		this.imageCache.clear();
 
 		// Get WordPress credentials from environment variables
-		this.baseUrl = env.WP_EVENTS_CALENDAR_BASE_URL || '';
-		this.username = env.WP_EVENTS_CALENDAR_USERNAME || '';
-		this.applicationPassword = env.WP_EVENTS_CALENDAR_APP_PASSWORD || '';
+		this.baseUrl = WP_EVENTS_CALENDAR_BASE_URL || '';
+
+		this.username = WP_EVENTS_CALENDAR_USERNAME || '';
+		this.applicationPassword = WP_EVENTS_CALENDAR_APP_PASSWORD || '';
 
 		if (!this.baseUrl) {
 			throw new Error('WP_EVENTS_CALENDAR_BASE_URL environment variable is required');
@@ -107,7 +124,7 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 
 			// Ensure venues exist
 			const venueIds: number[] = [];
-			const venuesToProcess = event.venues && event.venues.length > 0 ? event.venues : (event.venue ? [event.venue] : []);
+			const venuesToProcess = event.venues && event.venues.length > 0 ? event.venues : event.venue ? [event.venue] : [];
 
 			for (const v of venuesToProcess) {
 				const vId = await this.ensureVenue(v, v.id || event.metadata?.locationId || event.venueId);
@@ -143,13 +160,14 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 			}
 
 			// Ensure image
-			let mediaData: { id: number; url: string } | undefined;
+			let mediaData: { id: number; url: string; isNew?: boolean } | undefined;
 			if (event.image) {
 				console.log(`[WP-Sync] Ensuring image: ${event.image.url}`);
 				mediaData = await this.ensureImage(event.image);
 				if (mediaData) {
 					console.log(`[WP-Sync] Image ensured with ID: ${mediaData.id}`);
-					wpEventData.image = mediaData.url; // Use URL as requested
+					// Pass WordPress attachment ID as a string: TEC's REST schema declares 'image' as type 'string' ("image ID or URL")
+					wpEventData.image = String(mediaData.id);
 				} else {
 					console.warn(`[WP-Sync] Failed to ensure image`);
 				}
@@ -175,9 +193,9 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 
 			const createdEvent = await response.json();
 
-			// Post-link media if we have it
-			if (mediaData && createdEvent.id) {
-				console.log(`[WP-Sync] Linking media ${mediaData.id} to event ${createdEvent.id}`);
+			// Post-link media only if it was newly uploaded to avoid re-parenting across series instances
+			if (mediaData?.isNew && createdEvent.id) {
+				console.log(`[WP-Sync] Linking newly uploaded media ${mediaData.id} to event ${createdEvent.id}`);
 				await fetch(this.getApiUrl(`/wp/v2/media/${mediaData.id}`), {
 					method: 'POST',
 					headers: {
@@ -185,7 +203,7 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 						'Content-Type': 'application/json',
 					},
 					body: JSON.stringify({ post: createdEvent.id }),
-				});
+				}).catch(err => console.warn(`[WP-Sync] Failed to post-link media ${mediaData?.id}:`, err));
 			}
 
 			return {
@@ -209,7 +227,7 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 		try {
 			// Ensure venues exist
 			const venueIds: number[] = [];
-			const venuesToProcess = event.venues && event.venues.length > 0 ? event.venues : (event.venue ? [event.venue] : []);
+			const venuesToProcess = event.venues && event.venues.length > 0 ? event.venues : event.venue ? [event.venue] : [];
 
 			for (const v of venuesToProcess) {
 				const vId = await this.ensureVenue(v, v.id || event.metadata?.locationId || event.venueId);
@@ -244,11 +262,12 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 			}
 
 			// Ensure image
-			let mediaData: { id: number; url: string } | undefined;
+			let mediaData: { id: number; url: string; isNew?: boolean } | undefined;
 			if (event.image) {
 				mediaData = await this.ensureImage(event.image);
 				if (mediaData) {
-					wpEventData.image = mediaData.url;
+					// Pass WordPress attachment ID as a string: TEC's REST schema declares 'image' as type 'string' ("image ID or URL")
+					wpEventData.image = String(mediaData.id);
 				}
 			}
 
@@ -270,9 +289,9 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 
 			const updatedEvent = await response.json();
 
-			// Post-link media if we have it
-			if (mediaData) {
-				console.log(`[WP-Sync] Linking media ${mediaData.id} to event ${externalId}`);
+			// Post-link media only if it was newly uploaded to avoid re-parenting across series instances
+			if (mediaData?.isNew) {
+				console.log(`[WP-Sync] Linking newly uploaded media ${mediaData.id} to event ${externalId}`);
 				await fetch(this.getApiUrl(`/wp/v2/media/${mediaData.id}`), {
 					method: 'POST',
 					headers: {
@@ -280,7 +299,7 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 						'Content-Type': 'application/json',
 					},
 					body: JSON.stringify({ post: externalId }),
-				});
+				}).catch(err => console.warn(`[WP-Sync] Failed to post-link media ${mediaData?.id}:`, err));
 			}
 
 			return {
@@ -307,10 +326,18 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 			});
 
 			if (!response.ok) {
+				if (response.status === 404) {
+					console.log(`[WP-Provider] Event ${externalId} already deleted from WordPress Events Calendar`);
+					return;
+				}
 				const errorText = await response.text();
 				throw new Error(`WordPress API error: ${response.status} ${response.statusText} - ${errorText}`);
 			}
-		} catch (error) {
+		} catch (error: any) {
+			if (error?.message?.includes('404')) {
+				console.log(`[WP-Provider] Event ${externalId} already deleted from WordPress Events Calendar`);
+				return;
+			}
 			console.error('Failed to delete event from WordPress Events Calendar:', error);
 			throw error;
 		}
@@ -323,51 +350,16 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 	 * @returns Venue ID
 	 */
 	private async ensureVenue(venue: NonNullable<ExternalEvent['venue']>, internalId?: string): Promise<number | undefined> {
-		if (!this.config) return undefined;
+		if (!this.config || !venue?.name || (venue as any).isPublic === false) return undefined;
 
 		try {
-			// 1. Check mapping
-			if (internalId) {
-				const [mapping] = await db
-					.select()
-					.from(syncMapping)
-					.where(and(
-						eq(syncMapping.syncConfigId, this.config.id),
-						eq(syncMapping.locationId, internalId)
-					));
-
-				if (mapping) {
-					try {
-						const venueData: any = {
-							venue: venue.name,
-							address: venue.address,
-							city: venue.city,
-							country: venue.country,
-							province: venue.province,
-							zip: venue.zip,
-							phone: venue.phone,
-							website: venue.website,
-							show_map: 'true',
-							show_map_link: 'true',
-						};
-
-						await fetch(this.getApiUrl(`/tribe/events/v1/venues/${mapping.externalId}`), {
-							method: 'POST',
-							headers: {
-								'Authorization': `Basic ${Buffer.from(`${this.username}:${this.applicationPassword}`).toString('base64')}`,
-								'Content-Type': 'application/json',
-							},
-							body: JSON.stringify(venueData),
-						});
-					} catch (e) {
-						console.error('[WP-Sync] Failed to update venue:', e);
-					}
-
-					return parseInt(mapping.externalId, 10);
-				}
+			// Check in-memory cache first
+			const cacheKey = internalId || venue.name;
+			if (this.venueCache.has(cacheKey)) {
+				return this.venueCache.get(cacheKey);
 			}
 
-			// 2. Search for existing venue by name
+			// 1. Search for existing venue by name
 			const searchParams = new URLSearchParams();
 			searchParams.set('search', venue.name);
 
@@ -389,7 +381,7 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 				}
 			}
 
-			// 3. Create new venue if not found
+			// 2. Create new venue if not found
 			if (!externalId) {
 				console.log(`[WP-Sync] Creating new venue: ${venue.name}`);
 				const venueData: any = {
@@ -403,7 +395,7 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 					website: venue.website,
 					show_map: 'true',
 					show_map_link: 'true',
-					status: 'publish', // Ensure it's available immediately
+					status: 'publish' // Ensure it's available immediately
 				};
 
 				const createResponse = await fetch(this.getApiUrl('/tribe/events/v1/venues'), {
@@ -424,25 +416,16 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 				}
 			}
 
-			// 4. Save mapping
-			if (externalId && internalId) {
-				await db.insert(syncMapping).values({
-					id: crypto.randomUUID(),
-					syncConfigId: this.config.id,
-					externalId: externalId,
-					providerId: this.config.providerId,
-					locationId: internalId,
-					contactId: null,
-					eventId: null,
-					announcementId: null,
-					tagId: null,
-					etag: null,
-					metadata: null,
-					lastSyncedAt: new Date()
-				});
+			if (externalId) {
+				const parsedId = parseInt(externalId, 10);
+				this.venueCache.set(cacheKey, parsedId);
+				if (internalId && venue.name) {
+					this.venueCache.set(venue.name, parsedId);
+				}
+				return parsedId;
 			}
 
-			return externalId ? parseInt(externalId, 10) : undefined;
+			return undefined;
 
 		} catch (error) {
 			console.error('Error ensuring venue in WordPress:', error);
@@ -458,45 +441,16 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 	 * @returns Organizer ID
 	 */
 	private async ensureOrganizer(organizer: NonNullable<ExternalEvent['organizer']>, internalId?: string): Promise<number | undefined> {
-		if (!this.config) return undefined;
+		if (!this.config || !organizer?.name || (organizer as any).isPublic === false) return undefined;
 
 		try {
-			// 1. Check mapping
-			if (internalId) {
-				const [mapping] = await db
-					.select()
-					.from(syncMapping)
-					.where(and(
-						eq(syncMapping.syncConfigId, this.config.id),
-						eq(syncMapping.contactId, internalId)
-					));
-
-				if (mapping) {
-					try {
-						const organizerData: any = {
-							organizer: organizer.name,
-							email: organizer.email,
-							phone: organizer.phone,
-							website: organizer.website,
-						};
-
-						await fetch(this.getApiUrl(`/tribe/events/v1/organizers/${mapping.externalId}`), {
-							method: 'POST',
-							headers: {
-								'Authorization': `Basic ${Buffer.from(`${this.username}:${this.applicationPassword}`).toString('base64')}`,
-								'Content-Type': 'application/json',
-							},
-							body: JSON.stringify(organizerData),
-						});
-					} catch (e) {
-						console.error('[WP-Sync] Failed to update organizer:', e);
-					}
-
-					return parseInt(mapping.externalId, 10);
-				}
+			// Check in-memory cache first
+			const cacheKey = internalId || organizer.email || organizer.name;
+			if (this.organizerCache.has(cacheKey)) {
+				return this.organizerCache.get(cacheKey);
 			}
 
-			// 2. Search
+			// 1. Search
 			const searchParams = new URLSearchParams();
 			searchParams.set('search', organizer.email || organizer.name);
 
@@ -525,14 +479,14 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 				}
 			}
 
-			// 3. Create
+			// 2. Create
 			if (!externalId) {
 				const organizerData: any = {
 					organizer: organizer.name,
 					email: organizer.email,
 					phone: organizer.phone,
 					website: organizer.website,
-					status: 'publish', // Ensure it's available immediately
+					status: 'publish' // Ensure it's available immediately
 				};
 
 				const createResponse = await fetch(this.getApiUrl('/tribe/events/v1/organizers'), {
@@ -552,25 +506,15 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 				}
 			}
 
-			// 4. Save mapping
-			if (externalId && internalId) {
-				await db.insert(syncMapping).values({
-					id: crypto.randomUUID(),
-					syncConfigId: this.config.id,
-					externalId: externalId,
-					providerId: this.config.providerId,
-					contactId: internalId,
-					locationId: null,
-					eventId: null,
-					announcementId: null,
-					tagId: null,
-					etag: null,
-					metadata: null,
-					lastSyncedAt: new Date()
-				});
+			if (externalId) {
+				const parsedId = parseInt(externalId, 10);
+				this.organizerCache.set(cacheKey, parsedId);
+				if (organizer.email) this.organizerCache.set(organizer.email, parsedId);
+				if (organizer.name) this.organizerCache.set(organizer.name, parsedId);
+				return parsedId;
 			}
 
-			return externalId ? parseInt(externalId, 10) : undefined;
+			return undefined;
 		} catch (error) {
 			console.error('Error ensuring organizer in WordPress:', error);
 		}
@@ -583,24 +527,17 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 	 * @param tag Tag data
 	 * @returns Tag ID
 	 */
-	private async ensureTag(tag: { id: string; name: string }): Promise<number | undefined> {
-		if (!this.config) return undefined;
+	private async ensureTag(tag: { id: string; name: string; visibility?: string }): Promise<number | undefined> {
+		if (!this.config || !tag?.name || (tag.visibility && tag.visibility !== 'external')) return undefined;
 
 		try {
-			// 1. Check mapping
-			const [mapping] = await db
-				.select()
-				.from(syncMapping)
-				.where(and(
-					eq(syncMapping.syncConfigId, this.config.id),
-					eq(syncMapping.tagId, tag.id)
-				));
-
-			if (mapping) {
-				return parseInt(mapping.externalId, 10);
+			// Check in-memory cache first
+			const cacheKey = tag.id || tag.name;
+			if (this.tagCache.has(cacheKey)) {
+				return this.tagCache.get(cacheKey);
 			}
 
-			// 2. Search
+			// 1. Search
 			const searchParams = new URLSearchParams();
 			searchParams.set('search', tag.name);
 			const searchUrl = this.getApiUrl('/wp/v2/tags', searchParams);
@@ -622,7 +559,7 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 				}
 			}
 
-			// 3. Create
+			// 2. Create
 			if (!externalId) {
 				const createResponse = await fetch(this.getApiUrl('/wp/v2/tags'), {
 					method: 'POST',
@@ -639,25 +576,14 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 				}
 			}
 
-			// 4. Save mapping
 			if (externalId) {
-				await db.insert(syncMapping).values({
-					id: crypto.randomUUID(),
-					syncConfigId: this.config.id,
-					externalId: externalId,
-					providerId: this.config.providerId,
-					tagId: tag.id,
-					locationId: null,
-					contactId: null,
-					eventId: null,
-					announcementId: null,
-					etag: null,
-					metadata: null,
-					lastSyncedAt: new Date()
-				});
+				const parsedId = parseInt(externalId, 10);
+				this.tagCache.set(cacheKey, parsedId);
+				this.tagCache.set(tag.name, parsedId);
+				return parsedId;
 			}
 
-			return externalId ? parseInt(externalId, 10) : undefined;
+			return undefined;
 		} catch (error) {
 			console.error('Error ensuring tag in WordPress:', error);
 		}
@@ -669,8 +595,15 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 	 * @param image Image data
 	 * @returns Media ID and URL
 	 */
-	private async ensureImage(image: { url: string; title?: string }): Promise<{ id: number; url: string } | undefined> {
+	private async ensureImage(image: { url: string; title?: string }): Promise<{ id: number; url: string; isNew?: boolean } | undefined> {
 		try {
+			// In-memory cache check by URL (instant deduplication across instances of the same series during sync)
+			if (this.imageCache.has(image.url)) {
+				const cached = this.imageCache.get(image.url)!;
+				console.log(`[WP-Sync] Image URL in-memory match found! Reusing media ID: ${cached.id}`);
+				return { id: cached.id, url: cached.url, isNew: false };
+			}
+
 			console.log(`[WP-Sync] ensureImage check for: ${image.url}`);
 
 			// 1. Download the image first so we can hash it for deduplication
@@ -683,18 +616,34 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 			// 2. Hash the image buffer
 			const hash = crypto.createHash('sha256').update(buffer).digest('hex').substring(0, 16);
 
-			const filename = image.url.split('/').pop() || 'image.jpg';
-			const safeFilename = filename.toLowerCase().replace(/[^a-z0-9.]/g, '-').replace(/-+/g, '-');
+			// In-memory cache check by hash (same image buffer under a different URL)
+			if (this.imageCache.has(hash)) {
+				const cached = this.imageCache.get(hash)!;
+				console.log(`[WP-Sync] Image hash in-memory match found! Reusing media ID: ${cached.id}`);
+				const result = { id: cached.id, url: cached.url, isNew: false };
+				this.imageCache.set(image.url, result);
+				return result;
+			}
+
+			// Clean query parameters and fragments from URL
+			const cleanUrl = image.url.split('?')[0].split('#')[0];
+			const rawFilename = decodeURIComponent(cleanUrl.split('/').pop() || 'image.jpg');
+
+			// Extract clean extension and base name
+			const lastDotIndex = rawFilename.lastIndexOf('.');
+			const ext = (lastDotIndex !== -1 ? rawFilename.substring(lastDotIndex + 1).toLowerCase() : 'jpg').replace(/[^a-z0-9]/g, '') || 'jpg';
+			const baseName = lastDotIndex !== -1 ? rawFilename.substring(0, lastDotIndex) : rawFilename;
+			const safeBaseName = baseName.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'image';
 
 			// Create a precise slug based on the hash to guarantee finding it later
-			const nameWithoutExt = safeFilename.split('.')[0];
-			const uniqueSlug = `${hash}-${nameWithoutExt}`.substring(0, 100); // WP slugs have length limits
-			const uploadFilename = `${hash}-${safeFilename}`;
+			const uniqueSlug = `${hash}-${safeBaseName}`.substring(0, 90);
+			const uploadFilename = `${uniqueSlug}.${ext}`;
 
-			// 3. Search WordPress by this exact hash-slug
+			// 3. Search WordPress by this exact hash-slug first
 			const slugParams = new URLSearchParams();
 			slugParams.set('slug', uniqueSlug);
 			slugParams.set('media_type', 'image');
+			slugParams.set('status', 'inherit,publish,any');
 
 			const searchUrl = this.getApiUrl('/wp/v2/media', slugParams);
 			const searchResponse = await fetch(searchUrl, {
@@ -706,28 +655,69 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 
 			if (searchResponse.ok) {
 				const media = await searchResponse.json();
-				// Reuse if found
-				if (media.length > 0) {
-					console.log(`[WP-Sync] Image hash match found! Reusing media ID: ${media[0].id}`);
-					return { id: media[0].id, url: media[0].source_url };
+				if (Array.isArray(media) && media.length > 0) {
+					console.log(`[WP-Sync] Image slug match found! Reusing media ID: ${media[0].id}`);
+					const result = { id: media[0].id, url: media[0].source_url };
+					this.imageCache.set(image.url, result);
+					this.imageCache.set(hash, result);
+					return result;
+				}
+			}
+
+			// Fallback search: search by the 16-character sha256 hash in case WP appended a suffix or slug differed
+			const fallbackParams = new URLSearchParams();
+			fallbackParams.set('search', hash);
+			fallbackParams.set('media_type', 'image');
+			fallbackParams.set('status', 'inherit,publish,any');
+
+			const fallbackUrl = this.getApiUrl('/wp/v2/media', fallbackParams);
+			const fallbackResponse = await fetch(fallbackUrl, {
+				method: 'GET',
+				headers: {
+					'Authorization': `Basic ${Buffer.from(`${this.username}:${this.applicationPassword}`).toString('base64')}`,
+				},
+			});
+
+			if (fallbackResponse.ok) {
+				const media = await fallbackResponse.json();
+				if (Array.isArray(media) && media.length > 0) {
+					const matched = media.find((m: any) =>
+						(m.slug && m.slug.includes(hash)) ||
+						(m.source_url && m.source_url.includes(hash)) ||
+						(m.title?.rendered && m.title.rendered.includes(hash))
+					);
+					if (matched) {
+						console.log(`[WP-Sync] Image hash fallback search match found! Reusing media ID: ${matched.id}`);
+						const result = { id: matched.id, url: matched.source_url };
+						this.imageCache.set(image.url, result);
+						this.imageCache.set(hash, result);
+						return result;
+					}
 				}
 			}
 
 			// 4. Upload if not found
 			console.log(`[WP-Sync] Image hash not found, uploading as: ${uploadFilename}`);
-			const uploadResponse = await fetch(this.getApiUrl('/wp/v2/media'), {
+			const uploadParams = new URLSearchParams();
+			uploadParams.set('slug', uniqueSlug);
+			uploadParams.set('title', uniqueSlug);
+
+			const uploadResponse = await fetch(this.getApiUrl('/wp/v2/media', uploadParams), {
 				method: 'POST',
 				headers: {
 					'Authorization': `Basic ${Buffer.from(`${this.username}:${this.applicationPassword}`).toString('base64')}`,
 					'Content-Disposition': `attachment; filename="${uploadFilename}"`,
-					'Content-Type': imageResponse.headers.get('content-type') || 'image/jpeg',
+					'Content-Type': imageResponse.headers.get('content-type') || `image/${ext === 'png' ? 'png' : ext === 'webp' ? 'webp' : ext === 'gif' ? 'gif' : 'jpeg'}`,
 				},
 				body: buffer,
 			});
 
 			if (uploadResponse.ok) {
 				const uploadedMedia = await uploadResponse.json();
-				return { id: uploadedMedia.id, url: uploadedMedia.source_url };
+				const result = { id: uploadedMedia.id, url: uploadedMedia.source_url, isNew: true };
+				this.imageCache.set(image.url, result);
+				this.imageCache.set(hash, result);
+				return result;
 			} else {
 				const errorText = await uploadResponse.text();
 				console.error(`[WP-Sync] Failed to upload image to WordPress: ${uploadResponse.status} ${uploadResponse.statusText}`);
@@ -741,10 +731,22 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 	}
 
 	private mapEventToWpFormat(event: ExternalEvent): any {
+		const formattedDescription = formatProviderDescription(event, {
+			supportsHtml: true,
+			configLanguage: this.config?.settings?.preferredLanguage,
+			skipSignUpPrompt: this.supportsNativeSignUp
+		});
+
+		// If description is empty or contains no meaningful content, use an invisible string
+		// (zero-width space) so the sync will not be rejected by The Events Calendar WP plugin API.
+		const hasContent = Boolean(formattedDescription && (formattedDescription.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/[\s\u200B\uFEFF]/g, '').length > 0 || (/<(img|iframe|svg|video|audio|figure)\b/i).test(formattedDescription)));
+
+		const description = hasContent ? formattedDescription! : '\u200B';
+
 		// Map our internal event format to WordPress Events Calendar REST API format
 		const wpEvent: any = {
 			title: event.summary,
-			description: event.description || '',
+			description,
 			status: 'publish', // Publish immediately
 			hide_from_listings: false,
 			show_map: 'true',
@@ -755,7 +757,7 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 		const resolvedTz = event.startTimeZone || process.env.TZ || 'Europe/Berlin';
 
 		// Format date helper
-		const formatDate = (date: Date, timeZone: string): { date: string, time: string } => {
+		const formatDate = (date: Date, timeZone: string): { date: string; time: string } => {
 			const tz = timeZone;
 
 			// Format date part (YYYY-MM-DD)
@@ -840,15 +842,23 @@ export class WpTheEventsCalendarProvider implements SyncProvider {
 		}
 
 		// Map Website URL
-		if (event.metadata?.eventId && env.BETTER_AUTH_URL) {
-			wpEvent.website = `${env.BETTER_AUTH_URL}/events/${event.metadata.eventId}/view`;
+		if (event.metadata?.eventId && BETTER_AUTH_URL) {
+			wpEvent.website = `${BETTER_AUTH_URL}/events/${event.metadata.eventId}/view`;
 		} else if (event.source?.url) {
 			// Fallback to source URL
 			wpEvent.website = event.source.url;
 		}
 
 		// Map Cost/Price
-		if (event.ticketPrice) {
+		const isPriceUnknown = Boolean(
+			event.ticketPriceUnknown ||
+			event.metadata?.ticketPriceUnknown ||
+			(event.ticketPrice && ['unbekannt', 'unknown', 'bitte erfragen', 'preis bitte erfragen'].includes(event.ticketPrice.trim().toLowerCase()))
+		);
+
+		if (isPriceUnknown) {
+			wpEvent.cost = '';
+		} else if (event.ticketPrice) {
 			const { priceValue } = parsePricing(event.ticketPrice);
 			wpEvent.cost = priceValue;
 		}

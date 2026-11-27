@@ -1,10 +1,10 @@
 import * as v from 'valibot';
-import { form } from '$app/server';
+import { form, requested } from '$app/server';
 import { db } from '@ac/db';
 import { campaign } from '@ac/db';
 import { listCampaigns } from '../list.remote';
-import { getAuthenticatedUser, ensureAccess } from '$lib/server/authorization';
-import { createCampaignSchema } from '$lib/validations/campaigns';
+import { getAuthenticatedUser, ensureAccess } from '#lib/server/authorization.js';
+import { createCampaignSchema } from '#lib/validations/campaigns.js';
 
 export const createCampaign = form(createCampaignSchema, async (data) => {
 	try {
@@ -25,7 +25,9 @@ export const createCampaign = form(createCampaignSchema, async (data) => {
 			throw new Error('Failed to create campaign');
 		}
 
-		await listCampaigns().refresh();
+		try { await requested(listCampaigns, 20).refreshAll(); } catch { /* ignore */ }
+		void listCampaigns().refresh();
+		void listCampaigns({}).refresh();
 		return { success: true };
 	} catch (error: any) {
 		if (error?.status && error?.location) {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { expandRecurrence } from './recurrence';
-import { RRule } from '$lib/utils/rrule-compat';
+import { expandRecurrence, computeOccurrenceSignUpClosureDate } from './recurrence';
+import { RRule } from '#lib/utils/rrule-compat.js';
 
 describe('Recurrence Expansion', () => {
     const start = new Date('2024-03-01T10:00:00Z');
@@ -49,6 +49,21 @@ describe('Recurrence Expansion', () => {
         expect(instances[2].date.toISOString()).toBe('2024-05-14T10:00:00.000Z');
     });
 
+    it('should expand multi-position monthly recurrence (every 1st and 2nd Friday of a month)', () => {
+        // Start is Friday 2024-03-01 (1st Friday of March 2024 - skipped as master)
+        // Next occurrences:
+        // - 2024-03-08 (2nd Friday of March)
+        // - 2024-04-05 (1st Friday of April)
+        // - 2024-04-12 (2nd Friday of April)
+        const rrule = 'FREQ=MONTHLY;BYDAY=FR;BYSETPOS=1,2;COUNT=4';
+        const instances = expandRecurrence(rrule, start, end, 50, false);
+
+        expect(instances).toHaveLength(3);
+        expect(instances[0].date.toISOString()).toBe('2024-03-08T10:00:00.000Z');
+        expect(instances[1].date.toISOString()).toBe('2024-04-05T10:00:00.000Z');
+        expect(instances[2].date.toISOString()).toBe('2024-04-12T10:00:00.000Z');
+    });
+
     it('should expand relative yearly recurrence (last Friday of August)', () => {
         const rrule = 'FREQ=YEARLY;BYDAY=FR;BYSETPOS=-1;BYMONTH=8;COUNT=2';
         const instances = expandRecurrence(rrule, start, end, 50, false);
@@ -69,5 +84,114 @@ describe('Recurrence Expansion', () => {
         expect(instances).toHaveLength(2);
         expect(instances[0].date.toISOString()).toBe('2024-03-02T10:00:00.000Z');
         expect(instances[1].date.toISOString()).toBe('2024-03-03T10:00:00.000Z');
+    });
+
+    it('should preserve local wall-clock time across DST transitions when timezone is provided', () => {
+        // March 1, 2026 is CET (UTC+1). 16:00 Berlin = 15:00 UTC.
+        // DST switch in Europe/Berlin occurs on March 29, 2026 (switching to CEST UTC+2).
+        // April 5, 2026 is CEST (UTC+2). 16:00 Berlin = 14:00 UTC.
+        const berlinStart = new Date('2026-03-01T15:00:00.000Z');
+        const berlinEnd = new Date('2026-03-01T16:00:00.000Z');
+        const rrule = 'FREQ=WEEKLY;COUNT=7';
+
+        const instances = expandRecurrence(rrule, berlinStart, berlinEnd, 50, false, 'Europe/Berlin');
+
+        expect(instances.length).toBe(6); // Master skipped
+
+        // Instance 1 (March 8 - CET UTC+1): 16:00 CET = 15:00 UTC
+        expect(instances[0].date.toISOString()).toBe('2026-03-08T15:00:00.000Z');
+
+        // Instance 5 (April 5 - CEST UTC+2): 16:00 CEST = 14:00 UTC
+        const aprilInstance = instances.find(i => i.date.toISOString().startsWith('2026-04-05'));
+        expect(aprilInstance).toBeDefined();
+        expect(aprilInstance!.date.toISOString()).toBe('2026-04-05T14:00:00.000Z');
+
+        // Verify that formatting in Europe/Berlin produces 16:00 for both CET and CEST instances
+        const fmtOptions: Intl.DateTimeFormatOptions = {
+            timeZone: 'Europe/Berlin',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+        };
+        const marchTime = new Intl.DateTimeFormat('en-US', fmtOptions).format(instances[0].date);
+        const aprilTime = new Intl.DateTimeFormat('en-US', fmtOptions).format(aprilInstance!.date);
+
+        expect(marchTime).toBe('16:00');
+        expect(aprilTime).toBe('16:00');
+    });
+});
+
+describe('computeOccurrenceSignUpClosureDate', () => {
+    it('computes weekly Monday 12:00 closure for a weekly Wednesday event', () => {
+        // Master event: Wed 2026-03-04 18:00 UTC; Closure: Mon 2026-03-02 12:00 UTC
+        const masterStart = new Date('2026-03-04T18:00:00.000Z');
+        const masterClosureDate = new Date('2026-03-02T12:00:00.000Z');
+        const signUpRecurrence = ['RRULE:FREQ=WEEKLY;BYDAY=MO'];
+
+        // Second Wednesday: 2026-03-11 18:00 UTC -> Mon 2026-03-09 12:00 UTC
+        const occ2 = computeOccurrenceSignUpClosureDate({
+            masterStart,
+            masterClosureDate,
+            signUpRecurrence,
+            occurrenceStart: new Date('2026-03-11T18:00:00.000Z'),
+            timeZone: 'UTC',
+        });
+        expect(occ2?.toISOString()).toBe('2026-03-09T12:00:00.000Z');
+
+        // Skipped week (e.g. exdated 2026-03-18) -> 2026-03-25 still yields Mon 2026-03-23 12:00 UTC without index drift
+        const occ4 = computeOccurrenceSignUpClosureDate({
+            masterStart,
+            masterClosureDate,
+            signUpRecurrence,
+            occurrenceStart: new Date('2026-03-25T18:00:00.000Z'),
+            timeZone: 'UTC',
+        });
+        expect(occ4?.toISOString()).toBe('2026-03-23T12:00:00.000Z');
+    });
+
+    it('preserves local wall-clock 12:00 across Europe/Berlin DST transition', () => {
+        // Master event: Wed 2026-03-04 18:00 CET (17:00Z); Closure: Mon 2026-03-02 12:00 CET (11:00Z)
+        const masterStart = new Date('2026-03-04T17:00:00.000Z');
+        const masterClosureDate = new Date('2026-03-02T11:00:00.000Z');
+        const signUpRecurrence = ['RRULE:FREQ=WEEKLY;BYDAY=MO'];
+
+        // After DST switch (March 29, 2026): Wed 2026-04-01 18:00 CEST (16:00Z)
+        // Closure should be Mon 2026-03-30 12:00 CEST (10:00Z)
+        const postDst = computeOccurrenceSignUpClosureDate({
+            masterStart,
+            masterClosureDate,
+            signUpRecurrence,
+            occurrenceStart: new Date('2026-04-01T16:00:00.000Z'),
+            timeZone: 'Europe/Berlin',
+        });
+        expect(postDst?.toISOString()).toBe('2026-03-30T10:00:00.000Z');
+    });
+
+    it('supports lead offsets larger than 7 days (e.g. Monday 9 days before event)', () => {
+        // Master event: Wed 2026-03-18 18:00 UTC; Closure: Mon 2026-03-09 12:00 UTC (9d 6h lead)
+        const masterStart = new Date('2026-03-18T18:00:00.000Z');
+        const masterClosureDate = new Date('2026-03-09T12:00:00.000Z');
+        const signUpRecurrence = ['RRULE:FREQ=WEEKLY;BYDAY=MO'];
+
+        const nextOcc = computeOccurrenceSignUpClosureDate({
+            masterStart,
+            masterClosureDate,
+            signUpRecurrence,
+            occurrenceStart: new Date('2026-03-25T18:00:00.000Z'),
+            timeZone: 'UTC',
+        });
+        expect(nextOcc?.toISOString()).toBe('2026-03-16T12:00:00.000Z');
+    });
+
+    it('falls back to masterClosureDate when signUpRecurrence is empty', () => {
+        const masterClosureDate = new Date('2026-03-02T12:00:00.000Z');
+        const res = computeOccurrenceSignUpClosureDate({
+            masterStart: new Date('2026-03-04T18:00:00.000Z'),
+            masterClosureDate,
+            signUpRecurrence: null,
+            occurrenceStart: new Date('2026-03-11T18:00:00.000Z'),
+            timeZone: 'UTC',
+        });
+        expect(res?.toISOString()).toBe('2026-03-02T12:00:00.000Z');
     });
 });
